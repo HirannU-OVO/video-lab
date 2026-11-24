@@ -137,6 +137,9 @@
     }
     var snap = existingSnap || takeSnapshot();
     var mod = MODS[id];
+    // 上面的 disposeAll 会把 data-skin 还原成快照里的旧值，必须在 apply 前重新断言目标 id，
+    // 否则切换后属性仍是旧皮肤：行为层（装饰组件）会跟着换，CSS 变量层纹丝不动。
+    if (document.documentElement) document.documentElement.setAttribute('data-skin', id);
     current = { id: id, mod: mod || null, snapshot: snap };
     if (!mod) return;
     // apply 前幂等清理残留装饰
