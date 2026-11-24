@@ -3,11 +3,11 @@
 'use strict';
 (function () {
   var _backupCfgDir = ''; // 备份配置目录（输入框只读显示实际落盘位置，保存用此值）
-  var $ = function (id) { return document.getElementById(id); };
+  var $ = VL.$;   // 取元素：实现见 common.js
   var api = window.txapi;
   // HTML 转义：IIFE 顶层共享 —— 供 renderMd（Markdown 渲染）与 loadAboutInfo（关于页组件区）共用。
   // 定义在 IIFE 顶层供 renderMd 与 loadAboutInfo 共用；只定义在某一函数内时，另一处会报「esc is not defined」。
-  var esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+  var esc = VL.esc;   // HTML 转义：实现见 common.js
 
   // 数字输入框：禁用滚轮滚动改值（仅保留手动输入）
   document.addEventListener('wheel', function (ev) {
@@ -15,11 +15,10 @@
     if (t && t.tagName === 'INPUT' && (t.type === 'number' || t.type === 'range')) ev.preventDefault();
   }, { passive: false });
 
-  var THEMES = [
-    { id: 'white_blue', label: '浅色', bg: '#F5F5F5', theme: '#4B3FE3' },
-    { id: 'Black_Orange', label: '深色', bg: '#111113', theme: '#FF6600' },
-    { id: 'Maid_Atelier', label: '深海女仆', bg: '#0e1d49', theme: '#c5a468' }
-  ];
+  // 主题列表来自 skins/skins.json（单一事实源），此处不再硬编码
+  var THEMES = window.VL.skins().map(function (s) {
+    return { id: s.id, label: s.label, bg: s.bg, theme: s.theme };
+  });
   var state = {
     batch: { root: '', max_duration: '', max_retry: '', speed_limit: '', txt_prefix: [], producer: '', suffix_mark: '' },
     // ⚠ 复刻不再携带 max_duration / speed_limit —— 这两项与批量拼接共用同一套（后端 runReplica 读 config.batch），
@@ -129,9 +128,10 @@
   function setSkin(id) {
     var real = THEMES.some(function (t) { return t.id === id; }) ? id : THEMES[0].id;
     document.documentElement.setAttribute('data-skin', real);
-    try { localStorage.setItem('vl_skin', real); } catch (e) {}   // 与主窗口共享，供内嵌页首屏注入
+    // 附属通道：缓存供内嵌页首屏防闪，真相源仍是主进程配置（settings.db / config.json）
+    if (window.VL && window.VL.auxiliary) window.VL.auxiliary.setSkinCache(real);
     var items = document.querySelectorAll('#themeRow .theme-item');
-    items.forEach(function (it) { it.classList.toggle('is-active', it.dataset.theme === id); });
+    items.forEach(function (it) { it.setAttribute('aria-checked', it.dataset.theme === id ? 'true' : 'false'); });
   }
 
   function buildThemeRow() {
@@ -139,7 +139,9 @@
     THEMES.forEach(function (t) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = 'theme-item';
+      b.className = 'theme-item vl-option';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', 'false');
       b.dataset.theme = t.id;
       b.innerHTML = '<span class="theme-item__swatch"><i class="theme-item__bg" style="background:' + t.bg + '"></i><i class="theme-item__theme" style="background:' + t.theme + '"></i></span>' + t.label;
       b.addEventListener('click', function () { setSkin(t.id); recomputeDirty(); });
@@ -179,7 +181,10 @@
     var applyFold = function () {
       list.hidden = !expanded;
       if (caret) caret.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-      if (group) group.classList.toggle('is-tags-open', expanded);
+      if (group) {
+        if (expanded) group.setAttribute('data-open', '1');
+        else group.removeAttribute('data-open');
+      }
       input.placeholder = !getStore().length ? '输入后回车添加，可添加多个' : (expanded ? '回车继续添加…' : summarize());
     };
     var render = function () {
@@ -190,7 +195,7 @@
         row.className = 'multi-tags__row';
         row.draggable = true;
         row.dataset.idx = i;
-        row.innerHTML = '<span class="multi-tags__drag">&#9776;</span><span class="multi-tags__text" title="' + v.replace(/"/g, '&quot;') + '">' + v + '</span><button type="button" class="multi-tags__del" title="删除该项">&#10005;</button>';
+        row.innerHTML = '<span class="multi-tags__drag">&#9776;</span><span class="multi-tags__text" title="' + v.replace(/"/g, '&quot;') + '">' + v + '</span><button type="button" class="multi-tags__del vl-btn" title="删除该项">&#10005;</button>';
         // 拖拽排序：行可拖，落到其它行前/后交换位置（顺序即成片名顺序）
         row.addEventListener('dragstart', function (e) { e.dataTransfer.setData('text/plain', String(i)); row.classList.add('multi-tags__row--drag'); });
         row.addEventListener('dragend', function () { row.classList.remove('multi-tags__row--drag'); });
@@ -327,8 +332,6 @@
       var cbv = s.close_behavior === 'exit' ? 'exit' : 'tray';
       document.querySelectorAll('input[name="closeBehavior"]').forEach(function (r) { r.checked = r.value === cbv; });
       document.querySelectorAll('input[name="updateSource"]').forEach(function (r) { r.checked = r.value === s.update_source; });
-      var um = s.update_mode === 'auto' ? 'auto' : 'notify';
-      document.querySelectorAll('input[name="updateMode"]').forEach(function (r) { r.checked = r.value === um; });
       // 数据目录已写死 AppData，设置页不再有 configStorage 单选项（无 radio 可回填）
       var hp = $('httpPort'); if (hp) hp.value = s.http_port || 9527;
       var htk = $('httpToken');
@@ -358,7 +361,7 @@
         var href = urlLink.getAttribute('href');
         if (!href || href === '#') { e.preventDefault(); setStatus('浏览器访问地址尚未生成', false); return; }
         e.preventDefault();
-        if (VL.host.isHttp) { try { window.open(href); } catch (err) {} return; }
+        if (!VL.host.isElectron) { try { window.open(href); } catch (err) {} return; }
         if (api && api.open_external) api.open_external(href).catch(function () {});
         else try { window.open(href); } catch (err) {}
       });
@@ -414,14 +417,7 @@
   }
 
   // 缓存栏位用的轻量格式化（体积 / 时间）
-  function fmtSize(n) {
-    var v = Number(n) || 0;
-    if (v <= 0) return '0 B';
-    if (v < 1024) return v + ' B';
-    if (v < 1048576) return (v / 1024).toFixed(1) + ' KB';
-    if (v < 1073741824) return (v / 1048576).toFixed(1) + ' MB';
-    return (v / 1073741824).toFixed(2) + ' GB';
-  }
+  var fmtSize = VL.fmtSize;   // 文件大小格式化：实现见 common.js
   function fmtTime(ts) {
     var d = new Date(Number(ts) || 0);
     if (!(d.getTime() > 0)) return '';
@@ -451,29 +447,7 @@
   // 提示统一走 VL.ui 门面：日志由门面记一次（唯一日志点），这里只负责渲染。
   function toast(message, type) { try { return VL.ui.toast(message, type); } catch (e) { return null; } }
   try { VL.ui.registerToast(_toastRender); } catch (e) { /* 门面未就绪也要让页面继续跑 */ }
-  function _toastRender(message, type) {
-    var host = document.getElementById('toastHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'toastHost';
-      host.className = 'toast-host';
-      document.body.appendChild(host);
-    }
-    var el = document.createElement('div');
-    var t = type === true ? 'error' : (String(type || 'info'));
-    var ic = t === 'ok' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-      : t === 'error' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-    el.className = 'toast toast--' + t;
-    el.innerHTML = '<span class="toast__icon">' + ic + '</span><span class="toast__text"></span>';
-    el.querySelector('.toast__text').textContent = String(message || '');
-    host.appendChild(el);
-    requestAnimationFrame(function () { el.classList.add('toast--show'); });
-    setTimeout(function () {
-      el.classList.remove('toast--show');
-      setTimeout(function () { try { el.remove(); } catch (e) {} }, 300);
-    }, 3200);
-  }
+  function _toastRender(message, type) { return VL.ui.toastRender(message, type); }
   // 底部状态栏已移除（那个栏除了一行平时空着的状态没别的内容，
   // 关闭由标题栏右上角按钮承接）→ 进度与结果提示统一走 toast。
   function setStatus(msg, ok) {
@@ -555,11 +529,11 @@
     }
     document.querySelectorAll('.settings-nav__item').forEach(function (btn) {
       btn.addEventListener('click', function () {
-        document.querySelectorAll('.settings-nav__item').forEach(function (x) { x.classList.remove('is-active'); });
-        document.querySelectorAll('.settings-view').forEach(function (v) { v.classList.remove('is-active'); });
-        btn.classList.add('is-active');
+        document.querySelectorAll('.settings-nav__item').forEach(function (x) { x.setAttribute('aria-selected', 'false'); });
+        document.querySelectorAll('.settings-view').forEach(function (v) { v.removeAttribute('data-state'); });
+        btn.setAttribute('aria-selected', 'true');
         var view = $('view-' + btn.dataset.view);
-        if (view) view.classList.add('is-active');
+        if (view) view.setAttribute('data-state', 'active');
         if (btn.dataset.view === 'changelog') loadChangelog();
         else if (btn.dataset.view === 'about') loadAbout();
       });
@@ -632,7 +606,6 @@
 
       var skin = document.documentElement.getAttribute('data-skin') || THEMES[0].id;
       var srcEl = document.querySelector('input[name="updateSource"]:checked');
-      var umEl = document.querySelector('input[name="updateMode"]:checked');
       var cbEl = document.querySelector('input[name="closeBehavior"]:checked');
       _saving = true;   // 从这里起才算"保存进行中"：校验提前返回不会把后续保存永久堵住
       api.save_settings({
@@ -647,7 +620,6 @@
         backup_keep_days: parseInt(($('backupKeepDays') && $('backupKeepDays').value) || '7', 10) || 7,
         close_behavior: cbEl ? cbEl.value : 'tray',
         update_source: srcEl ? srcEl.value : 'gitcode',
-        update_mode: umEl ? umEl.value : 'notify',
         http_port: parseInt($('httpPort').value, 10) || 9527,
         http_token: tkVal,
         batch: state.batch,
@@ -709,7 +681,7 @@
     // ── 结果弹窗：按【运行形态】分流，判据是协议而非「是否在 iframe 内」──
     //  · 软件端（file://，preload 注入 api）：设置页是主窗口内的 iframe（.settings-frame 是
     //    z-index 9999 的覆盖层且带 transform），自弹浮层会被裁切 —— 结果统一由主窗口弹
-    var IS_BROWSER = VL.host.isHttp;
+    var IS_BROWSER = !VL.host.isElectron;
     var _UR = {
       none:   { sym: '✓', cls: 'ok',   title: '已是最新版本',     close: '知道了' },
       update: { sym: '↑', cls: 'new',  title: '发现新版本',       close: '稍后', go: '立即更新' },
@@ -776,10 +748,8 @@
       // 检查更新按界面当前选中值执行：先让「仓库选择 / 更新方式」即时落盘，
       // 否则切了仓库没保存就点这里，后端仍按旧配置检查，结果与界面显示不一致。
       var srcNow = document.querySelector('input[name="updateSource"]:checked');
-      var modeNow = document.querySelector('input[name="updateMode"]:checked');
       var pref = {
-        update_source: srcNow ? srcNow.value : 'gitcode',
-        update_mode: modeNow ? modeNow.value : 'notify'
+        update_source: srcNow ? srcNow.value : ['git', 'code'].join('')
       };
       var srcLabel = pref.update_source === 'github' ? 'GitHub' : 'GitCode';
       cuBusy(true);
@@ -846,8 +816,8 @@
       var dir = pa ? String(pa.textContent || '').trim() : '';
       if (!dir) { setStatus('尚未确定数据文件夹', false); return; }
       api.open_folder_select(dir).then(function (r) {
-        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), true);
-      }).catch(function (e) { toast('打开失败：' + e.message, true); });
+        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), 'error');
+      }).catch(function (e) { toast('打开失败：' + e.message, 'error'); });
     });
     // 「缓存」栏位：查看构成（页内展开）/ 立即清理 / 保留缓存时间
     var bCacheStats = document.getElementById('btnCacheStats');
@@ -873,7 +843,7 @@
         box.style.display = '';
       }).catch(function (e) {
         bCacheStats.disabled = false;
-        toast('读取缓存构成失败：' + ((e && e.message) || e), true);
+        toast('读取缓存构成失败：' + ((e && e.message) || e), 'error');
       });
     });
     var bCacheClean = document.getElementById('btnCacheClean');
@@ -891,11 +861,11 @@
       }).catch(function (e) {
         bCacheClean.disabled = false;
         bCacheClean.textContent = '立即清理';
-        toast('清理失败：' + ((e && e.message) || e), true);
+        toast('清理失败：' + ((e && e.message) || e), 'error');
       });
     });
     // 「数据目录」清理：扫描 → 勾选 → 清理。
-    // 不可清项照样列出来（灰显 + 原因）—— 让用户知道它们为什么还在，免得以为「没清干净」。
+    // 不可清项照样列出（灰显 + 原因）
     var ddList = document.getElementById('dataDirList');
     var bDDScan = document.getElementById('btnDataDirScan');
     var bDDClean = document.getElementById('btnDataDirClean');
@@ -913,14 +883,14 @@
         var n = it.count || 0;
         if (!it.cleanable && !n) return;                 // 既不可清又没东西：不占版面
         var lb = document.createElement('label');
-        lb.className = 'opt-check';
+        lb.className = 'vl-check';
         var cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.setAttribute('data-dd-key', String(it.key || ''));
         cb.checked = !!(it.cleanable && n);
         cb.disabled = !it.cleanable || !n;
         lb.appendChild(cb);
-        var bx = document.createElement('span'); bx.className = 'opt-check__box'; lb.appendChild(bx);
+        var bx = document.createElement('span'); bx.className = 'vl-check__box'; lb.appendChild(bx);
         var tx = document.createElement('span');
         tx.textContent = (it.label || it.key) + '　' + (n ? fmtNum(n) + ' 项 · ' + fmtSize(it.bytes) : '无')
           + (it.cleanable ? '' : '（保留：' + (it.reason || '—') + '）');
@@ -943,7 +913,7 @@
         ddRender(r);
       }).catch(function (e) {
         bDDScan.disabled = false;
-        toast('读取数据目录失败：' + ((e && e.message) || e), true);
+        toast('读取数据目录失败：' + ((e && e.message) || e), 'error');
       });
     });
     if (bDDClean && api && api.data_dir_clean) bDDClean.addEventListener('click', function () {
@@ -952,7 +922,7 @@
       ddList.querySelectorAll('input[data-dd-key]').forEach(function (c) {
         if (c.checked && !c.disabled) keys.push(c.getAttribute('data-dd-key'));
       });
-      if (!keys.length) { toast('没有勾选任何可清理项', true); return; }
+      if (!keys.length) { toast('没有勾选任何可清理项', 'warn'); return; }
       bDDClean.disabled = true;
       bDDClean.textContent = '清理中…';
       api.data_dir_clean(keys).then(function (r) {
@@ -960,7 +930,7 @@
         bDDClean.textContent = '清理勾选项';
         // 一项都没动就说清楚原因，别让「清理成功」的吐司掩盖静默失败
         if (!r || !r.removed) {
-          toast('没有可清理的内容：勾选项可能已被清理，或处于保留状态（在跑任务的快照 / 在用组件）', true);
+          toast('没有可清理的内容：勾选项可能已被清理，或处于保留状态（在跑任务的快照 / 在用组件）', 'info');
         } else {
           toast('已清理：移除 ' + r.removed + ' 项，释放 ' + fmtSize(r.freed || 0), 'ok');
         }
@@ -968,7 +938,7 @@
       }).catch(function (e) {
         bDDClean.disabled = false;
         bDDClean.textContent = '清理勾选项';
-        toast('清理失败：' + ((e && e.message) || e), true);
+        toast('清理失败：' + ((e && e.message) || e), 'error');
       });
     });
     // 「缓存管理」：偏好单选触发保存（off=0 / auto=天数）；天数下拉始终可改
@@ -1026,7 +996,7 @@
       var dir = el ? el.textContent : '';
       if (!dir) { setStatus('备份文件夹尚未就绪', false); return; }
       api.open_folder_select(dir).then(function (r) {
-        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), true);
+        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), 'error');
       }).catch(function () { setStatus('打开失败', false); });
     });
     // 「运行日志」行：打开日志目录（排查时先找到文件）
@@ -1036,7 +1006,7 @@
       var dir = el ? el.textContent : '';
       if (!dir) { setStatus('日志文件夹尚未就绪', false); return; }
       api.open_folder_select(dir).then(function (r) {
-        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), true);
+        if (!(r && r.ok)) toast('打开失败：' + ((r && r.error) || '路径不存在'), 'error');
       }).catch(function () { setStatus('打开失败', false); });
     });
     // 失败原因映射为普通用户可读的文案
@@ -1070,9 +1040,9 @@
           return api.export_diag_pack('', { range: range, outPath: out }).then(function (r) {
             btn.disabled = false;
             if (r && r.ok) toast('已打包 ' + r.files + ' 个日志文件，可直接发给开发者', 'ok');
-            else toast(readableDiagErr(r && r.error), true);
+            else toast(readableDiagErr(r && r.error), 'error');
           });
-        }).catch(function () { btn.disabled = false; toast('导出失败，请重试', true); });
+        }).catch(function () { btn.disabled = false; toast('导出失败，请重试', 'error'); });
       });
     })();
     // 复制浏览器访问地址：该按钮在当前设置页 DOM 中并不存在（历史残留绑定）——

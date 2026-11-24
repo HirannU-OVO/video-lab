@@ -10,7 +10,13 @@ const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 // 也会注入子框架；iframe 内的窗口类操作必须区别对待，见下方 window_* 接口。
 const IN_SUBFRAME = (() => { try { return window.self !== window.top; } catch (e) { return false; } })();
 
-contextBridge.exposeInMainWorld('txapi', {
+// 宿主能力：主进程从 frontend/capabilities.json 派生，这里同步取一次随 api 暴露，
+// 与浏览器端的 /api/capabilities 同源，页面只读这一处即可判断「这个宿主任不任这件事」。
+// 渲染进程的读法：`window.txapi && txapi.capabilities && txapi.capabilities.taskEngine`。
+const CAPABILITIES = (() => { try { return ipcRenderer.sendSync('vl-capabilities') || {}; } catch (e) { return {}; } })();
+
+const api = {
+  capabilities: CAPABILITIES,
   list_projects: (force) => invoke('list_projects', force),
   list_versions: (project, name, force) => invoke('list_versions', project, name, force),
   read_config: (p) => invoke('read_config', p),
@@ -151,6 +157,7 @@ contextBridge.exposeInMainWorld('txapi', {
   on_update_error: (cb) => { ipcRenderer.on('update_error', (e, info) => { try { cb(info); } catch (err) {} }); },
   on_update_ready: (cb) => { ipcRenderer.on('update_ready', (e, info) => { try { cb(info); } catch (err) {} }); },
   on_update_downloaded: (cb) => { ipcRenderer.on('update_downloaded', (e, info) => { try { cb(info); } catch (err) {} }); },
+  on_app_upgraded_notice: (cb) => { ipcRenderer.on('app_upgraded_notice', (e, data) => { try { cb(data); } catch (err) {} }); },
   on_check_update_result: (cb) => { ipcRenderer.on('check_update_result', (e, info) => { try { cb(info); } catch (err) {} }); },
   get_settings: () => invoke('get_settings'),
   save_settings: (s) => invoke('save_settings', s),
@@ -202,5 +209,9 @@ contextBridge.exposeInMainWorld('txapi', {
   window_close: () => (IN_SUBFRAME ? invoke('close_embed_panel') : invoke('window_close')),
   listen_window_max: () => { try { ipcRenderer.send('window_max_changed_listen'); } catch (e) {} },
   on_window_max_changed: (cb) => { ipcRenderer.on('window_max_changed', (e, m) => { try { cb(!!m); } catch (err) {} }); },
-});
+};
 
+contextBridge.exposeInMainWorld('txapi', api);
+// 宿主标志：⚠ 不能用 window.txapi 是否存在判断（浏览器端有同名替身），
+// 也不能用 location.protocol（两端页面都可能是 http）。
+contextBridge.exposeInMainWorld('__VL_ELECTRON__', true);

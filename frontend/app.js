@@ -2,6 +2,22 @@
  * Video Lab — 前端逻辑
  */
 (function () {
+  /* 分区导航（按一级定义顺序，行号会变，按节名检索即可）
+     第 1 节 基础工具与提示层：图标、行模板、toast、气泡、对话框、项目/水印对话框
+     第 2 节 菜单、原生调用与排序：菜单、getApi/call、排序键、排序函数
+     第 3 节 侧栏与字母索引：侧栏构建、字母条、高亮同步
+     第 4 节 日志路径解析与日期分支：日期与版本路径推导、日期分支渲染
+     第 5 节 配置快照、预检与编辑器绑定：快照比对、预检、编辑器事件
+     第 6 节 路径与水印表单：路径行增删、水印校验
+     第 7 节 保存、项目跳转与脚本执行：保存落盘、跳转定位、任务脚本
+     第 8 节 日志列表、下拉与右侧预览：日志列表、搜索下拉、右侧面板
+     第 9 节 状态栏、进度与提示：状态文案、忙碌遮罩、进度条
+     第 10 节 皮肤、数据刷新与版本切换：皮肤应用、数据刷新、版本选择
+     第 11 节 路径选择、关闭行为与更新提示：目录选择、关闭询问、更新横幅与变更日志
+     第 12 节 遮罩（批量）模式：选中、素材、日志、任务启动与自愈
+     第 13 节 启动入口：boot
+     对外契约：本文件的所有能力通过 window.VL.* 与 window.txapi 交互；
+     跨页共享的取元素/转义/原生调用/图标/格式化一律走 common.js 的 VL.*，不在本文件重复定义。 */
   'use strict';
 
   // 数字输入框：禁用滚轮滚动改值（仅保留手动输入）
@@ -11,8 +27,8 @@
   }, { passive: false });
 
   // 图标统一来自 icons.js 全局库（硬约束：不在业务文件维护 ICONS/icon 副本）
-  function icon(name, size, cls) { return window.VL_icon ? window.VL_icon(name, size, cls) : ''; }
-  function hydrateIcons(root) { if (window.VL_hydrateIcons) window.VL_hydrateIcons(root); }
+  var icon = window.VL_icon || function () { return ''; };
+  var hydrateIcons = window.VL_hydrateIcons || function () {};
   // 局部替换图标：元素内可能已有插入的 svg，直接重建（私有，不污染全局图标库）
   function hydIcon(el, name) {
     if (!el) return;
@@ -24,9 +40,7 @@
       if (svg && svg.setAttribute) { svg.setAttribute('class', 'preview-collapse__icon'); }
     }
   }
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+var escapeHtml = VL.esc;   // HTML 转义：实现见 common.js
   // 路径 → 文件名（不含扩展名）；用于水印栏简洁展示
   function baseNameNoExt(p) {
     var s = String(p || '').replace(/[\\/]+$/, '');
@@ -39,11 +53,11 @@
     var p = wm ? String(wm) : '';
     var showActions = withActions !== false;
     var h = '<div class="config-watermark__row">';
-    if (p) h += '<div class="config-watermark__path" title="' + escapeHtml(p) + '">' + escapeHtml(baseNameNoExt(p)) + '</div>';
-    else h += '<div class="config-watermark__path config-watermark__path--empty" title="点击更换水印">未设置水印</div>';
+    if (p) h += '<div class="config-watermark__path" data-region="watermark-path" title="' + escapeHtml(p) + '">' + escapeHtml(baseNameNoExt(p)) + '</div>';
+    else h += '<div class="config-watermark__path config-watermark__path--empty" data-region="watermark-path" data-empty="1" title="点击更换水印">未设置水印</div>';
     if (showActions) {
-      h += '<button type="button" class="config-watermark__btn' + (p ? '' : ' is-vl-disabled') + '" data-wm="open" title="打开文件"' + (p ? '' : ' data-why="未设置主流水印"') + '>' + icon('image', 15) + '</button>';
-      h += '<button type="button" class="config-watermark__btn' + (p ? '' : ' is-vl-disabled') + '" data-wm="folder" title="打开文件夹"' + (p ? '' : ' data-why="未设置主流水印"') + '>' + icon('folder-open', 15) + '</button>';
+      h += '<button type="button" class="config-watermark__btn vl-btn vl-btn--icon" data-wm="open" title="打开文件"' + (p ? '' : ' data-disabled="1" data-why="未设置主流水印"') + '>' + icon('image', 15) + '</button>';
+      h += '<button type="button" class="config-watermark__btn vl-btn vl-btn--icon" data-wm="folder" title="打开文件夹"' + (p ? '' : ' data-disabled="1" data-why="未设置主流水印"') + '>' + icon('folder-open', 15) + '</button>';
     }
     return h + '</div>';
   }
@@ -52,29 +66,7 @@
   // 提示统一走 VL.ui 门面：日志由门面记一次（唯一日志点），这里只负责渲染。
   function toast(message, type) { try { return VL.ui.toast(message, type); } catch (e) { return null; } }
   try { VL.ui.registerToast(_toastRender); } catch (e) { /* 门面未就绪也要让页面继续跑 */ }
-  function _toastRender(message, type) {
-    var host = document.getElementById('toastHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'toastHost';
-      host.className = 'toast-host';
-      document.body.appendChild(host);
-    }
-    var el = document.createElement('div');
-    var t = type === true ? 'error' : (String(type || 'info'));
-    var ic = t === 'ok' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-      : t === 'error' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-    el.className = 'toast toast--' + t;
-    el.innerHTML = '<span class="toast__icon">' + ic + '</span><span class="toast__text"></span>';
-    el.querySelector('.toast__text').textContent = String(message || '');
-    host.appendChild(el);
-    requestAnimationFrame(function () { el.classList.add('toast--show'); });
-    setTimeout(function () {
-      el.classList.remove('toast--show');
-      setTimeout(function () { try { el.remove(); } catch (e) {} }, 300);
-    }, 3200);
-  }
+  function _toastRender(message, type) { return VL.ui.toastRender(message, type); }
   // 记录最后一次点击的可作为锚点的元素：气泡确认未显式传 anchor 时用它定位，
   // 使既有 showDialog 调用点改成气泡时几乎无需改动（气泡内部交互不更新锚点）
   var _popAnchor = null; // { el, rect }：rect 为元素当时的位置快照，供元素随后被移除（如右键菜单关闭）时仍能定位
@@ -123,8 +115,8 @@
       if (o.title) html += '<div class="vl-pop__title"></div>';
       if (o.message) html += '<div class="vl-pop__msg"></div>';
       html += '<div class="vl-pop__actions">'
-        + '<button type="button" class="vl-pop__btn" data-k="cancel"></button>'
-        + '<button type="button" class="vl-pop__btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn" data-k="cancel"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
         + '</div>';
       pop.innerHTML = html;
       if (o.title) pop.querySelector('.vl-pop__title').textContent = o.title;
@@ -178,11 +170,11 @@
       overlay.className = 'modal-overlay';
       var card = document.createElement('div');
       card.className = 'modal-card' + (opts.cssClass ? ' ' + opts.cssClass : '');
-      var html = '<button type="button" class="modal-close" title="关闭">✕</button><div class="modal__title">' + escapeHtml(opts.title) + '</div>';
+      var html = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button><div class="modal__title vl-title">' + escapeHtml(opts.title) + '</div>';
       if (opts.message) html += '<div class="modal__message">' + escapeHtml(opts.message) + '</div>';
-      html += '<div class="modal__actions">';
+      html += '<div class="modal__actions vl-toolbar">';
       (opts.buttons || []).forEach(function (b) {
-        var cls = 'modal-btn' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '') + (b.cls ? ' ' + b.cls : '') + (b.disabled ? ' modal-btn--disabled' : '');
+        var cls = 'modal-btn vl-btn vl-btn--lift' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '') + (b.cls ? ' ' + b.cls : '') + (b.disabled ? ' modal-btn--disabled' : '');
         var ics = b.icon ? icon(b.icon, 14) : '';
         html += '<button type="button" class="' + cls + '"' + (b.disabled ? ' disabled' : '') + (b.hint ? ' title="' + escapeHtml(b.hint) + '"' : '') + '>' + ics + escapeHtml(b.label) + '</button>';
       });
@@ -197,8 +189,8 @@
       var btns = card.querySelectorAll('.modal-btn');
       (opts.buttons || []).forEach(function (b, i) {
         if (b.disabled) {
-          // 弹窗内灰显按钮统一由全局 is-vl-disabled 委托弹 toast（此处仅加灰显类，不再自绑）
-          btns[i].classList.add('is-vl-disabled');
+          // 弹窗内灰显按钮统一由全局 data-disabled="1" 委托弹 toast（此处只打标记，不再自绑）
+          btns[i].setAttribute('data-disabled', '1');
           btns[i].removeAttribute('disabled');
           if (b.hint) btns[i].setAttribute('data-why', b.hint);
           btns[i].addEventListener('click', function (e) { e.stopPropagation(); });
@@ -214,7 +206,7 @@
   function replicaModeDialog() {
     return new Promise(function (resolve) {
       var fail = function (e) {
-        toast('复刻设置弹窗打开失败：' + ((e && e.message) || e), true);
+        toast('复刻设置弹窗打开失败：' + ((e && e.message) || e), 'error');
         resolve(null);
       };
       try {
@@ -230,23 +222,23 @@
             overlay.className = 'modal-overlay';
             var card = document.createElement('div');
             card.className = 'modal-card';
-            card.innerHTML = '<button type="button" class="modal-close" title="关闭">✕</button>'
-              + '<div class="modal__title">复刻</div>'
+            card.innerHTML = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>'
+              + '<div class="modal__title vl-title">复刻</div>'
               + '<div class="rp-form">'
               + '<div class="rp-form__row"><span class="rp-form__label">重复度下限</span>'
               + '<input class="modal-input rp-form__num" id="rpMin" type="number" min="0" max="1" step="0.05" placeholder="' + escapeHtml(dMin) + '">'
-              + '<label class="opt-check"><input type="checkbox" id="rpMinOn"' + (minOn ? ' checked' : '') + '><span class="opt-check__box"></span><span>启用</span></label>'
+              + '<label class="vl-check"><input type="checkbox" id="rpMinOn"' + (minOn ? ' checked' : '') + '><span class="vl-check__box"></span><span>启用</span></label>'
               + '</div>'
               + '<div class="rp-form__row"><span class="rp-form__label">重复度上限</span>'
               + '<input class="modal-input rp-form__num" id="rpMax" type="number" min="0" max="1" step="0.05" placeholder="' + escapeHtml(dMax) + '">'
-              + '<label class="opt-check"><input type="checkbox" id="rpMaxOn"' + (maxOn ? ' checked' : '') + '><span class="opt-check__box"></span><span>启用</span></label>'
+              + '<label class="vl-check"><input type="checkbox" id="rpMaxOn"' + (maxOn ? ' checked' : '') + '><span class="vl-check__box"></span><span>启用</span></label>'
               + '</div>'
-              + '<div class="rp-form__hint">留空则使用设置里的默认值</div>'
+              + '<div class="rp-form__hint vl-hint">留空则使用设置里的默认值</div>'
               + '</div>'
-              + '<div class="modal__actions">'
-              + '<button type="button" class="modal-btn" data-b="cancel">取消</button>'
-              + '<button type="button" class="modal-btn modal-btn--primary" data-b="full">完全复刻</button>'
-              + '<button type="button" class="modal-btn modal-btn--primary" data-b="dedup">去重复刻</button>'
+              + '<div class="modal__actions vl-toolbar">'
+              + '<button type="button" class="modal-btn vl-btn vl-btn--lift" data-b="cancel">取消</button>'
+              + '<button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-region="modal-btn" data-kind="primary" data-b="full">完全复刻</button>'
+              + '<button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-region="modal-btn" data-kind="primary" data-b="dedup">去重复刻</button>'
               + '</div>';
             overlay.appendChild(card);
             document.body.appendChild(overlay);
@@ -261,9 +253,9 @@
               var maxOnNow = card.querySelector('#rpMaxOn').checked;
               var minV = (card.querySelector('#rpMin').value || '').trim() || (minOnNow ? dMin : '');
               var maxV = (card.querySelector('#rpMax').value || '').trim() || (maxOnNow ? dMax : '');
-              if (minOnNow && !(parseFloat(minV) > 0)) { toast('请填写重复度下限（或取消勾选启用）', true); return; }
-              if (maxOnNow && !(parseFloat(maxV) > 0)) { toast('请填写重复度上限（或取消勾选启用）', true); return; }
-              if (minOnNow && maxOnNow && parseFloat(maxV) < parseFloat(minV)) { toast('重复度上限不能小于下限', true); return; }
+              if (minOnNow && !(parseFloat(minV) > 0)) { toast('请填写重复度下限（或取消勾选启用）', 'warn'); return; }
+              if (maxOnNow && !(parseFloat(maxV) > 0)) { toast('请填写重复度上限（或取消勾选启用）', 'warn'); return; }
+              if (minOnNow && maxOnNow && parseFloat(maxV) < parseFloat(minV)) { toast('重复度上限不能小于下限', 'warn'); return; }
               done({ mode: '2', opts: { dedupRatio: minV, dedupRatioMax: maxV, dedupRatioOn: minOnNow, dedupRatioMaxOn: maxOnNow } });
             });
           } catch (e) { fail(e); }
@@ -278,12 +270,12 @@
       overlay.className = 'modal-overlay';
       var card = document.createElement('div');
       card.className = 'modal-card modal-card--dest';
-      var html = '<button type="button" class="modal-close" title="关闭">✕</button><div class="modal__title">' + escapeHtml(opts.title) + '</div>';
+      var html = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button><div class="modal__title vl-title">' + escapeHtml(opts.title) + '</div>';
       if (opts.message) html += '<div class="modal__message">' + escapeHtml(opts.message) + '</div>';
       html += '<div class="modal__dest-list">';
       (opts.rows || []).forEach(function (r) {
-        html += '<div class="modal__dest-row"><span class="modal__dest-hint">' + escapeHtml(r.hint) + '</span>';
-        html += '<button type="button" class="modal-btn modal__dest-save">' + escapeHtml(opts.btnLabel || '保存') + '</button></div>';
+        html += '<div class="modal__dest-row"><span class="modal__dest-hint vl-hint">' + escapeHtml(r.hint) + '</span>';
+        html += '<button type="button" class="modal-btn vl-btn vl-btn--lift modal__dest-save">' + escapeHtml(opts.btnLabel || '保存') + '</button></div>';
       });
       html += '</div>';
       card.innerHTML = html;
@@ -313,8 +305,8 @@
   }
   // 项目设置弹窗顶部那一行「项目名」（新建态标题不同）
   function projectNameRowHtml(curName, isNew) {
-    return '<div class="wm-section-title">' + (isNew ? "新建项目" : "项目") + '</div>' +
-      '<div class="wm-row"><span class="wm-row__label">项目名</span><div class="wm-row__ops">' +
+    return '<div class="wm-section-title vl-title">' + (isNew ? "新建项目" : "项目") + '</div>' +
+      '<div class="wm-row"><span class="wm-row__label">项目名</span><div class="wm-row__ops vl-toolbar">' +
       '<input type="text" class="wm-row__input" id="projNameInput" style="flex:1; min-width:0" maxlength="64" spellcheck="false" placeholder="项目名称" value="' + escapeHtml(curName || "") + '">' +
       '</div></div>';
   }
@@ -326,7 +318,7 @@
       ? Promise.resolve({ ok: true, main: "", enabled: false, group: 0, groupEnabled: false })
       : call('get_project_watermark', project);
     preRead.then(function (r) {
-      if (!r || !r.ok) { toast('读取项目设置失败：' + ((r && r.error) || '未知错误'), true); return; }
+      if (!r || !r.ok) { toast('读取项目设置失败：' + ((r && r.error) || '未知错误'), 'error'); return; }
       var curWm0 = String(r.main || '').trim();
       var curWm = curWm0;
       var wmEn0 = r.enabled === true;
@@ -337,20 +329,20 @@
       var card = document.createElement('div');
       card.className = 'modal-card modal-card--wm';
       card.innerHTML =
-        '<button type="button" class="modal-close" title="关闭">✕</button>' +
-        '<div class="modal__title">' + (isNew ? "新建项目" : "项目设置") + '</div>' +
+        '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>' +
+        '<div class="modal__title vl-title">' + (isNew ? "新建项目" : "项目设置") + '</div>' +
         '<div class="modal__wm-body">' +
         projectNameRowHtml(project, isNew) +
-        '<div class="wm-section-title">默认分组数</div>' +
-        '<div class="wm-row"><span class="wm-row__label">启用默认分组数</span><div class="wm-row__ops"><label class="wm-check"><input type="checkbox" id="groupToggle"' + (curGroupEn ? ' checked' : '') + '><span class="wm-check__box"></span></label></div></div>' +
-        '<div class="wm-row"><span class="wm-row__label">默认分组数</span><div class="wm-row__ops"><input type="number" class="wm-row__input" id="groupInput" min="1" max="99" placeholder="不分组" value="' + (curGroup > 0 ? curGroup : '') + '"></div></div>' +
-        '<div class="wm-section-title">主流水印</div>' +
-        '<div class="wm-row"><span class="wm-row__label">启用主流水印判定</span><div class="wm-row__ops"><label class="wm-check"><input type="checkbox" id="wmToggle"' + (wmEn0 ? ' checked' : '') + '><span class="wm-check__box"></span></label></div></div>' +
-        '<div class="wm-row"><span class="wm-row__label">主流水印</span><div class="wm-row__ops"><div class="config-watermark__row config-watermark__row--inline" id="wmMainRow"></div></div></div>' +
+        '<div class="wm-section-title vl-title">默认分组数</div>' +
+        '<div class="wm-row"><span class="wm-row__label">启用默认分组数</span><div class="wm-row__ops vl-toolbar"><label class="wm-check"><input type="checkbox" id="groupToggle"' + (curGroupEn ? ' checked' : '') + '><span class="wm-check__box"></span></label></div></div>' +
+        '<div class="wm-row"><span class="wm-row__label">默认分组数</span><div class="wm-row__ops vl-toolbar"><input type="number" class="wm-row__input" id="groupInput" min="1" max="99" placeholder="不分组" value="' + (curGroup > 0 ? curGroup : '') + '"></div></div>' +
+        '<div class="wm-section-title vl-title">主流水印</div>' +
+        '<div class="wm-row"><span class="wm-row__label">启用主流水印判定</span><div class="wm-row__ops vl-toolbar"><label class="wm-check"><input type="checkbox" id="wmToggle"' + (wmEn0 ? ' checked' : '') + '><span class="wm-check__box"></span></label></div></div>' +
+        '<div class="wm-row"><span class="wm-row__label">主流水印</span><div class="wm-row__ops vl-toolbar"><div class="config-watermark__row config-watermark__row--inline" id="wmMainRow"></div></div></div>' +
         '</div>' +
-        '<div class="modal__actions">' +
-        '<button type="button" class="modal-btn" data-wm-act="cancel">取消</button>' +
-        '<button type="button" class="modal-btn modal-btn--primary" data-wm-act="save">保存</button>' +
+        '<div class="modal__actions vl-toolbar">' +
+        '<button type="button" class="modal-btn vl-btn vl-btn--lift" data-wm-act="cancel">取消</button>' +
+        '<button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-region="modal-btn" data-kind="primary" data-wm-act="save">保存</button>' +
         '</div>';
       overlay.appendChild(card);
       document.body.appendChild(overlay);
@@ -363,12 +355,12 @@
         var bOpen = root.querySelector('[data-wm="open"]');
         if (bOpen) bOpen.addEventListener('click', function () {
           if (curWm) openFileInShell(curWm);
-          else toast('未设置主流水印，无法打开文件', true);
+          else toast('未设置主流水印，无法打开文件', 'warn');
         });
         var bFold = root.querySelector('[data-wm="folder"]');
         if (bFold) bFold.addEventListener('click', function () {
           if (curWm) openInShell(curWm);
-          else toast('未设置主流水印，无法打开文件夹', true);
+          else toast('未设置主流水印，无法打开文件夹', 'warn');
         });
       }
       function renderRow() { row.innerHTML = wmRowHtml(curWm, false); bindWmRow(row); }
@@ -392,14 +384,14 @@
         var nmEl = card.querySelector('#projNameInput');
         var nm = String((nmEl && nmEl.value) || '').trim();
         var bad = validateProjectName(nm);
-        if (bad) { toast(bad, true); if (nmEl) nmEl.focus(); return; }
+        if (bad) { toast(bad, 'warn'); if (nmEl) nmEl.focus(); return; }
         // 先落「新建 / 改名」，再用（新）名字保存设置 —— 顺序不能反：设置键按项目名存
         var nameStep;
         if (isNew) nameStep = call('create_project', nm, kind);
         else if (nm !== project) nameStep = call('rename_project', project, nm, kind);
         else nameStep = Promise.resolve({ ok: true, name: nm });
         nameStep.then(function (nr) {
-          if (!nr || !nr.ok) { toast((nr && nr.error) || '操作失败', true); return; }
+          if (!nr || !nr.ok) { toast((nr && nr.error) || '操作失败', 'error'); return; }
           var useName = (nr && nr.name) || nm;
           return call('set_project_watermark', useName, curWm, en, applyToAll, g.group, g.groupEnabled).then(function (res) {
             if (res && res.ok) {
@@ -407,9 +399,9 @@
               if (applyToAll) refreshData();
               afterSave(useName);
             }
-            else toast('保存失败：' + ((res && res.error) || '未知错误'), true);
+            else toast('保存失败：' + ((res && res.error) || '未知错误'), 'error');
           });
-        }).catch(function (err) { toast('保存失败：' + (err && err.message || err), true); });
+        }).catch(function (err) { toast('保存失败：' + (err && err.message || err), 'error'); });
       }
       overlay.addEventListener('click', function (e) { if (e.target === overlay) closeDialog(); });
       card.querySelector('.modal-close').addEventListener('click', closeDialog);
@@ -443,10 +435,12 @@
           } else doSave(false);
         });
       });
-    }).catch(function (err) { toast('读取项目设置失败：' + err.message, true); });
+    }).catch(function (err) { toast('读取项目设置失败：' + err.message, 'error'); });
   }
   // ownerEl：气泡的归属元素（被右键/点击操作的对象）。菜单项点击后菜单即移除，
-  // 故把锚点改回归属元素，使气泡出现在「真正的对象」旁，而不是菜单项位置。
+  // 故把锚点改为归属元素，使气泡出现在「真正的对象」旁，而不是菜单项位置。
+
+  // ── 第 2 节：菜单、原生调用与排序 ──────────────────────────────────────────────
   function showMenu(x, y, items, ownerEl) {
     var old = document.getElementById('ctxMenu');
     if (old) old.remove();
@@ -456,12 +450,15 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = it.label;
+      /* 右键菜单项也是按钮：接入组件类，外观由 .vl-btn 变量提供 */
+      b.className = 'ctx-menu__item vl-btn vl-btn--ghost';
+      b.setAttribute('data-region', 'ctx-menu-item');
       m.appendChild(b);
       if (it.disabled) {
       // 置灰项仍可点击：点击关闭菜单并以 toast 提示不可用原因（仅告知，不开大窗）
-      b.className = 'ctx-menu__btn--disabled';
+      b.className = 'ctx-menu__item vl-btn vl-btn--ghost';
       if (it.title) b.title = it.title;
-      b.addEventListener('click', function () { close(); toast(it.title || it.label + '不可用', true); });
+      b.addEventListener('click', function () { close(); toast(it.title || it.label + '不可用', 'warn'); });
       return;
     }
       b.addEventListener('click', function () { m.remove(); setPopAnchor(ownerEl || _ctxOwner); it.action(); });
@@ -478,27 +475,20 @@
     setTimeout(function () { document.addEventListener('mousedown', onDocMd, true); }, 0);
     document.addEventListener('contextmenu', onCtx, true);
   }
-  function getApi() {
-    return window.txapi || (window.pywebview && window.pywebview.api) || null;
-  }
-  // 全局统一：灰显按钮（.is-vl-disabled）点击弹 toast 说明不可用原因（不开新窗）。
-  // 捕获阶段拦截，优先于业务点击处理；水印行/模式切换等所有 is-vl-disabled 按钮统一走此
+  function getApi() { return VL.api.getApi(); }
+  // 全局统一：灰显按钮（[data-disabled="1"]）点击弹 toast 说明不可用原因（不开新窗）。
+  // 捕获阶段拦截，优先于业务点击处理；水印行/模式切换等所有灰显按钮统一走此
   document.addEventListener('click', function (e) {
     var t = e.target;
-    if (t && t.closest && t.closest('.is-vl-disabled')) {
-      var el = t.closest('.is-vl-disabled');
+    if (t && t.closest && t.closest('[data-disabled="1"]')) {
+      var el = t.closest('[data-disabled="1"]');
       var why = el.getAttribute && (el.getAttribute('data-why') || el.title || '');
-      if (why) toast(why, true);
+      if (why) toast(why, 'warn');
       e.preventDefault();
       e.stopPropagation();
     }
   }, true);
-  function call(method) {
-    var args = Array.prototype.slice.call(arguments, 1);
-    var api = getApi();
-    if (!api || typeof api[method] !== 'function') return Promise.reject(new Error('功能暂不可用'));
-    return Promise.resolve().then(function () { return api[method].apply(api, args); });
-  }
+  var call = VL.api.call;   // 调用原生能力：实现见 common.js
   // 左下角菜单关闭（全局可用，供 initMaskMode 等独立函数调用）
   function closeMenu() { var m = $('sidebarMenu'); if (m) m.style.display = 'none'; }
   var state = {
@@ -517,7 +507,7 @@
   // 复刻虚拟项目：仅含日志无配置，配置名对应复刻模式；REPLICA_MARK 为路由标记，透传回后端
   var REPLICA_PROJECT = '复刻';
   var REPLICA_MARK = 'REPLICA:';
-  function $(id) { return document.getElementById(id); }
+  var $ = VL.$;   // 取元素：实现见 common.js
 
   // 时间排序键：取标签前 4 位 MMdd 作主键 + 后缀序号（-1/-2/* 等）作细分，0802 与 0802-1 同组但后者排前面
   function branchNum(s) {
@@ -549,7 +539,7 @@
     return list;
   }
   function updateSortButtons() {
-    function render(id, active, arrow) { var b = $(id); if (!b) return; b.innerHTML = '<span class="sort-toggle__arrow">' + arrow + '</span>' + (id === 'btnSortName' ? '名称' : '时间'); b.classList.toggle('sort-toggle--active', active); }
+    function render(id, active, arrow) { var b = $(id); if (!b) return; b.innerHTML = '<span class="sort-toggle__arrow">' + arrow + '</span>' + (id === 'btnSortName' ? '名称' : '时间'); b.setAttribute('aria-pressed', active ? 'true' : 'false'); }
     render('btnSortName', state.sortMode === 'name', state.sortAsc ? '▲' : '▼');
     render('btnSortTime', state.sortMode === 'time', state.sortTimeDesc ? '▼' : '▲');
   }
@@ -574,6 +564,8 @@
     var m = /^(\d{2})/.exec(String(label || '').trim());
     return m ? parseInt(m[1], 10) : 0;
   }
+
+  // ── 第 3 节：侧栏与字母索引 ─────────────────────────────────────────────────
   function buildSidebar(forceAz, noBadgeAnim) {
     if (maskOn()) return; // 遮罩模式：批量侧栏渲染一律拒绝，防模式污染
     var tree = $('sidebarTree');
@@ -581,14 +573,14 @@
     sortedProjects().forEach(function (proj) {
       var expanded = (proj.name === state.expandedProject);
       html += '<div class="tree-project">';
-      html += '<div class="tree-project__name' + (expanded ? ' tree-project__name--sticky is-filled' : '') + '" data-project="' + escapeHtml(proj.name) + '">';
-      html += '<span class="tree-arrow' + (expanded ? ' tree-arrow--open' : '') + '"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+      html += '<div class="tree-project__name' + (expanded ? ' tree-project__name--sticky' : '') + '" data-region="tree-project__name"' + (expanded ? ' data-state="filled"' : '') + ' data-project="' + escapeHtml(proj.name) + '">';
+      html += '<span class="tree-arrow' + (expanded ? ' tree-arrow--open' : '') + '" data-region="tree-arrow"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
       html += icon('folder', 16, 'tree-project__icon');
       html += escapeHtml(proj.name);
       // 项目名行右侧：展开时显示「共 N 个配置」徽章（复刻虚拟项目无配置则不显示）
       // 切换配置场景（noBadgeAnim）：徽章加 --static 静止类，不重播滑入动画，与本行其他内容保持一致
       if (proj.name !== REPLICA_PROJECT && expanded) {
-        html += '<span class="tree-project__badge' + (noBadgeAnim ? ' tree-project__badge--static' : '') + '">共 ' + proj.txts.length + ' 个配置</span>';
+        html += '<span class="tree-project__badge vl-count' + (noBadgeAnim ? ' tree-project__badge--static' : '') + '" data-region="tree-badge"' + (noBadgeAnim ? ' data-static="1"' : '') + '>共 ' + proj.txts.length + ' 个配置</span>';
       }
       html += '</div>';
       if (expanded) {
@@ -613,12 +605,12 @@
             lastGroupKey = groupKey;
           }
           var dupCls = (state.highlightDup && txt.dup) ? ' tree-txt-item--dup' : '';
-          html += '<div class="tree-txt-item' + (isActive ? ' tree-txt-item--active' : '') + dupCls + '" data-project="' + escapeHtml(proj.name) + '" data-name="' + escapeHtml(txt.name) + '">';
+          html += '<div class="tree-txt-item vl-btn vl-btn--ghost' + (isActive ? ' tree-txt-item--active' : '') + dupCls + '" data-region="tree-item"' + (isActive ? ' data-state="active"' : '') + ' data-project="' + escapeHtml(proj.name) + '" data-name="' + escapeHtml(txt.name) + '">';
           html += icon('file-text', 16, 'tree-txt-item__icon');
-          html += '<span class="tree-txt-item__name">' + escapeHtml(txt.name) + '</span>';
+          html += '<span class="tree-txt-item__name" data-region="tree-item-name">' + escapeHtml(txt.name) + '</span>';
           // 复刻子项无配置日期，不显示 latest；徽章显示其日志数
-          if (!isReplica) html += '<span class="tree-txt-item__date">' + escapeHtml(txt.latest) + '</span>';
-          html += '<span class="tree-txt-item__badge">' + txt.count + '</span></div>';
+          if (!isReplica) html += '<span class="tree-txt-item__date" data-region="tree-item-date">' + escapeHtml(txt.latest) + '</span>';
+          html += '<span class="tree-txt-item__badge vl-count" data-region="tree-item-badge">' + txt.count + '</span></div>';
         });
         html += '</div>';
       }
@@ -678,7 +670,7 @@
     _lastAzActive = null; // 字母 DOM 重建后幂等基准失效，需重新判定高亮
     letters.forEach(function (L) {
       var b = document.createElement('span');
-      b.className = 'az-letter';
+      b.className = 'az-letter'; b.setAttribute('data-region', 'az-letter');
       b.textContent = L;
       b.dataset.letter = L;
       bar.appendChild(b);
@@ -725,7 +717,7 @@
     if (!bar) return;
     if (_lastAzActive === letter) return; // 首字母未变化：不重放高亮弹出动画
     _lastAzActive = letter;
-    bar.querySelectorAll('.az-letter').forEach(function (b) { b.classList.toggle('az-letter--active', b.dataset.letter === letter); });
+    bar.querySelectorAll('.az-letter').forEach(function (b) { b.classList.toggle('az-letter--active', b.dataset.letter === letter); b.toggleAttribute('data-active', b.dataset.letter === letter); });
   }
   function azJumpByPos(clientY, highlightOnDrag) {
     var bar = $('azIndexBar');
@@ -803,10 +795,12 @@
     var tree = $('sidebarTree');
     var hasTxt = !!(tree && tree.querySelector('.tree-txt-item'));
     var show = state.sortMode === 'name' && hasTxt;
-    bar.classList.toggle('is-show', show);
+    if (show) bar.setAttribute('data-show', '1'); else bar.removeAttribute('data-show');
     // 不自动判定高亮：由点击/滚动/拖拽交互触发（无交互保持初始排布）
   }
   // 仅当配置分支名/日期为严格 4 位 MMdd 时返回该日期，否则返回空串
+
+  // ── 第 4 节：日志路径解析与日期分支 ─────────────────────────────────────────────
   function mmddOf(label) { var s = String(label || ''); return /^\d{4}$/.test(s.slice(0, 4)) ? s.slice(0, 4) : ''; }
 
   // 返回去除项目名后的展示相对路径（如 8月\0819\...\xxx.txt）
@@ -869,19 +863,19 @@
   function updateModeToggle() {
     var ml = $('modeLog'), mf = $('modeFilelist');
     if (!ml || !mf) return;
-    ml.classList.remove('is-vl-disabled'); ml.removeAttribute('data-why'); ml.title = '';
-    mf.classList.remove('is-vl-disabled'); mf.removeAttribute('data-why'); mf.title = '';
+    ml.removeAttribute('data-disabled'); ml.removeAttribute('data-why'); ml.title = '';
+    mf.removeAttribute('data-disabled'); mf.removeAttribute('data-why'); mf.title = '';
     if (state.activeProject === REPLICA_PROJECT) {
-      mf.classList.add('is-vl-disabled'); mf.setAttribute('data-why', '复刻模式无配置文件'); mf.title = '复刻模式无配置文件';
+      mf.setAttribute('data-disabled', '1'); mf.setAttribute('data-why', '复刻模式无配置文件'); mf.title = '复刻模式无配置文件';
       return;
     }
     if (state.mode === 'filelist') {
-      if (!state.activeVersion) { ml.classList.add('is-vl-disabled'); ml.setAttribute('data-why', '该配置文件没有对应日志'); ml.title = '该配置文件没有对应日志'; return; }
+      if (!state.activeVersion) { ml.setAttribute('data-disabled', '1'); ml.setAttribute('data-why', '该配置文件没有对应日志'); ml.title = '该配置文件没有对应日志'; return; }
       var d = mmddOf(state.activeVersion.label);
-      if (!d || !state.activeVersion.hasLog) { ml.classList.add('is-vl-disabled'); ml.setAttribute('data-why', '该配置文件没有对应日志'); ml.title = '该配置文件没有对应日志'; }
+      if (!d || !state.activeVersion.hasLog) { ml.setAttribute('data-disabled', '1'); ml.setAttribute('data-why', '该配置文件没有对应日志'); ml.title = '该配置文件没有对应日志'; }
     } else if (state.mode === 'log') {
-      if (!state.activeLogDate) { mf.classList.add('is-vl-disabled'); mf.setAttribute('data-why', '该日志没有对应日期的配置'); mf.title = '该日志没有对应日期的配置'; return; }
-      if (!logDateHasConfig()) { mf.classList.add('is-vl-disabled'); mf.setAttribute('data-why', '该日志没有对应日期的配置'); mf.title = '该日志没有对应日期的配置'; }
+      if (!state.activeLogDate) { mf.setAttribute('data-disabled', '1'); mf.setAttribute('data-why', '该日志没有对应日期的配置'); mf.title = '该日志没有对应日期的配置'; return; }
+      if (!logDateHasConfig()) { mf.setAttribute('data-disabled', '1'); mf.setAttribute('data-why', '该日志没有对应日期的配置'); mf.title = '该日志没有对应日期的配置'; }
     }
   }
   function buildDateBranches(silent) {
@@ -895,14 +889,14 @@
     }
     if (state.mode === 'log') { buildLogDateBranches(c, silent); return; }
     if (!state.activeTxt || state.versions.length === 0) {
-      c.innerHTML = '<div class="center-empty" style="padding:var(--spacer-16)">' + icon('arrow-left', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">从左侧选择一个 TXT</span></div>';
+      c.innerHTML = '<div class="center-empty" data-region="center-empty" style="padding:var(--vl-static-spacer-16)">' + icon('arrow-left', 24, 'center-empty__icon') + '<span class="center-empty__text">从左侧选择一个 TXT</span></div>';
       updateModeToggle();
       return;
     }
     var html = '';
     state.versions.forEach(function (v) {
       var active = v.label === state.activeVersion.label;
-      html += '<button class="date-branch-btn' + (active ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-label="' + escapeHtml(v.label) + '" title="' + escapeHtml(v.path) + '">' + escapeHtml(v.label);
+      html += '<button class="date-branch-btn vl-btn vl-btn--sm' + (active ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-region="date-branch"' + (active ? ' data-active="1"' : '') + (silent ? ' data-static="1"' : '') + ' data-label="' + escapeHtml(v.label) + '" title="' + escapeHtml(v.path) + '">' + escapeHtml(v.label);
       html += '</button>';
     });
     c.innerHTML = html;
@@ -911,14 +905,14 @@
   // 日志模式下：顶部展示该配置的日志文件日期分支（每日期一个），按钮带 data-date 与 data-file
   function buildLogDateBranches(c, silent) {
     if (!state.activeTxt || !state.activeVersion) { c.innerHTML = ''; return; }
-    c.innerHTML = '<span class="date-branch-btn">…</span>';
+    c.innerHTML = '<span class="date-branch-btn vl-btn vl-btn--sm">…</span>';
     var token = state.activeProject + '\u0000' + state.activeTxt;
     state._logBranchToken = token;
     call('list_log_files', state.activeVersion.path, state.activeTxt).then(function (files) {
       if (state._logBranchToken !== token) return;
       files = files || [];
       state.logFiles = files;
-      if (!files.length) { state.activeLogDate = null; state.activeLogPath = null; c.innerHTML = '<span class="date-branch-btn">无日志</span>'; updateModeToggle(); return; }
+      if (!files.length) { state.activeLogDate = null; state.activeLogPath = null; c.innerHTML = '<span class="date-branch-btn vl-btn vl-btn--sm">无日志</span>'; updateModeToggle(); return; }
       // 定位当前选中分支：从配置切入时按配置文件版本定位当日对应日志；否则按残留定位
       var fromConfig = state._fromConfig; state._fromConfig = false;
       var active = fromConfig ? logTargetForVersion(files) : null;
@@ -932,7 +926,7 @@
       }
       // 无配置可定位：默认选中最新一天的日志（后端已按日期降序，首个即最新 —— 复刻与普通项目一致）
       if (!active) active = files.length ? files[0] : null;
-      if (!active) { state.activeLogDate = null; state.activeLogPath = null; c.innerHTML = '<span class="date-branch-btn">无日志</span>'; updateModeToggle(); return; }
+      if (!active) { state.activeLogDate = null; state.activeLogPath = null; c.innerHTML = '<span class="date-branch-btn vl-btn vl-btn--sm">无日志</span>'; updateModeToggle(); return; }
       var had = state.activeLogPath === active.path;
       state.activeLogDate = active.date;
       state.activeLogPath = active.path;
@@ -940,66 +934,66 @@
       files.forEach(function (f) {
         var isActive = f.path === active.path;
         var txt = f.label || f.date;
-        html += '<button class="date-branch-btn' + (isActive ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-date="' + escapeHtml(f.date) + '" data-file="' + escapeHtml(f.path) + '" title="' + escapeHtml(f.path) + '">' + escapeHtml(txt) + '</button>';
+        html += '<button class="date-branch-btn vl-btn vl-btn--sm' + (isActive ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-region="date-branch"' + (isActive ? ' data-active="1"' : '') + (silent ? ' data-static="1"' : '') + ' data-date="' + escapeHtml(f.date) + '" data-file="' + escapeHtml(f.path) + '" title="' + escapeHtml(f.path) + '">' + escapeHtml(txt) + '</button>';
       });
       c.innerHTML = html;
       updateModeToggle();
       if (!had && state.mode === 'log' && state.activeTxt) buildCenterBottom();
-    }).catch(function () { c.innerHTML = '<span class="date-branch-btn">无日志</span>'; updateModeToggle(); });
+    }).catch(function () { c.innerHTML = '<span class="date-branch-btn vl-btn vl-btn--sm">无日志</span>'; updateModeToggle(); });
   }
   function buildCenterBottom(silent) {
     if (maskOn()) return; // 遮罩模式：批量中心内容渲染拒绝
     var cb = $('centerBottom');
     if (!cb) return; // 容器缺失时安全忽略（遮罩/恢复切换的窗口期）
     if (!state.activeTxt || !state.activeVersion) {
-      cb.innerHTML = '<div class="center-empty">' + icon('file-text', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">请选择一个日期分支查看内容</span></div>';
+      cb.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('file-text', 24, 'center-empty__icon') + '<span class="center-empty__text">请选择一个日期分支查看内容</span></div>';
       return;
     }
     if (state.mode === 'log') { buildLogConfigBar(); buildLogList(); return; }
     var container = cb;
     var data = state.configData;
-    if (!data) { container.innerHTML = '<div class="center-empty">' + icon('file-text', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">正在加载配置…</span></div>'; return; }
+    if (!data) { container.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('file-text', 24, 'center-empty__icon') + '<span class="center-empty__text">正在加载配置…</span></div>'; return; }
     var folders = data.folders || [];
     var excludes = data.excludes || [];
     var watermark = data.watermark || '';
     // 配置间切换（silent）时不给进场动画：与徽章 --static 同思路，避免重建页面时的滑入感
-    var html = '<div class="config-editor' + (silent ? ' config-editor--static' : '') + '">';
+    var html = '<div class="config-editor' + (silent ? ' config-editor--static' : '') + '" data-region="config-editor"' + (silent ? ' data-static="1"' : '') + '>';
     html += '<div class="config-editor__col config-editor__col--paths">';
     html += '<div class="config-path-subheader"><span class="config-path-subheader__sort">排序</span><span class="config-path-subheader__nopoll">取消轮询</span><span class="config-path-subheader__path">路径</span><span class="config-path-subheader__check">预检测结果'
-      + '<button type="button" class="config-path-subheader__refresh" id="btnRefreshPrecache" title="刷新预缓存：更新变化的视频并清理失效缓存（含批量与遮罩素材）">' + icon('refresh-cw', 12) + '</button>'
+      + '<button type="button" class="config-path-subheader__refresh vl-btn vl-btn--icon" id="btnRefreshPrecache" title="刷新预缓存：更新变化的视频并清理失效缓存（含批量与遮罩素材）">' + icon('refresh-cw', 12) + '</button>'
       + '</span><span class="config-path-subheader__browse"></span><span class="config-path-subheader__open"></span><span class="config-path-subheader__remove"></span></div>';
     html += '<div class="config-editor__path-list" id="pathList">';
     folders.forEach(function (f, idx) {
-      html += '<div class="config-path-row" data-index="' + idx + '" data-orig="' + escapeHtml(f.path) + '" data-orig-idx="' + idx + '">';
+      html += '<div class="config-path-row" data-region="config-path-row" data-index="' + idx + '" data-orig="' + escapeHtml(f.path) + '" data-orig-idx="' + idx + '">';
       html += '<span class="config-path-row__drag" draggable="true" title="按住拖动排序">' + icon('grip-vertical', 14) + '</span>';
       html += '<label class="config-path-row__checkbox" title="勾选 = 不轮询（添加 = 前缀）"><input type="checkbox" class="config-path-row__check" ' + (f.nonround ? 'checked' : '') + '><span class="config-path-row__check-mark"></span></label>';
       html += '<input type="text" class="config-path-row__input" value="' + escapeHtml(f.path) + '" title="' + escapeHtml(f.path) + '">';
-      html += '<span class="config-path-row__precheck" data-index="' + idx + '"><span class="config-path-row__badge precheck--pending">检测中…</span></span>';
-      html += '<button class="config-path-row__browse" title="修改路径">' + icon('pencil', 14) + '</button>';
-      html += '<button class="config-path-row__open" title="打开文件夹">' + icon('folder-open', 14) + '</button>';
-      html += '<button class="config-path-row__remove" title="移除路径">' + icon('x', 14) + '</button></div>';
+      html += '<span class="config-path-row__precheck" data-index="' + idx + '"><span class="config-path-row__badge vl-count precheck--pending">检测中…</span></span>';
+      html += '<button class="config-path-row__browse vl-btn vl-btn--icon" title="修改路径">' + icon('pencil', 14) + '</button>';
+      html += '<button class="config-path-row__open vl-btn vl-btn--icon" title="打开文件夹">' + icon('folder-open', 14) + '</button>';
+      html += '<button class="config-path-row__remove vl-btn vl-btn--icon" title="移除路径">' + icon('x', 14) + '</button></div>';
     });
     html += '</div>';
-    html += '<button class="config-path-add" id="btnAddPath" title="添加路径">' + icon('plus', 14) + '添加路径</button></div>';
-    html += '<div class="config-resizer"></div>';
+    html += '<button class="config-path-add vl-btn vl-btn--sm" id="btnAddPath" title="添加路径">' + icon('plus', 14) + '添加路径</button></div>';
+    html += '<div class="config-resizer" data-region="config-resizer"></div>';
     html += '<div class="config-editor__bottom">';
     html += '<div class="config-editor__col config-editor__col--exclude">';
-    html += '<div class="config-editor__col-header">排除字段 <span class="config-editor__col-count">' + excludes.length + '</span></div>';
+    html += '<div class="config-editor__col-header" data-region="config-editor-col-header">排除字段 <span class="config-editor__col-count vl-count">' + excludes.length + '</span></div>';
     html += '<div class="config-editor__exclude-list" id="excludeList">';
     excludes.forEach(function (ex) {
-      html += '<div class="config-exclude-row" data-orig="' + escapeHtml(ex) + '"><span class="config-exclude-row__path" title="' + escapeHtml(ex) + '">' + escapeHtml(ex) + '</span><button class="config-exclude-row__remove" title="移除排除字段">' + icon('x', 12) + '</button></div>';
+      html += '<div class="config-exclude-row" data-orig="' + escapeHtml(ex) + '"><span class="config-exclude-row__path" title="' + escapeHtml(ex) + '">' + escapeHtml(ex) + '</span><button class="config-exclude-row__remove vl-btn vl-btn--icon" title="移除排除字段">' + icon('x', 12) + '</button></div>';
     });
     html += '</div>';
     html += '<input type="text" class="config-exclude-input" id="inputExclude" placeholder="输入排除字符串，回车添加" spellcheck="false"></div>';
-    html += '<div class="config-editor__col config-editor__col--watermark">';
-    html += '<div class="config-editor__wm-section">';
-    html += '<div class="config-editor__col-header">水印 PNG</div>';
+    html += '<div class="config-editor__col config-editor__col--watermark" data-region="config-editor-col" data-kind="watermark">';
+    html += '<div class="config-editor__wm-section" data-region="wm-section">';
+    html += '<div class="config-editor__col-header" data-region="config-editor-col-header">水印 PNG</div>';
     html += '<div class="config-editor__watermark-content">';
     html += wmRowHtml(watermark);
     html += '</div></div>';
     // 框体下半：配置名（标题行 + 内容栏，与其他框体一致）
-    html += '<div class="config-editor__wm-section">';
-    html += '<div class="config-editor__col-header">配置名</div>';
+    html += '<div class="config-editor__wm-section" data-region="wm-section">';
+    html += '<div class="config-editor__col-header" data-region="config-editor-col-header">配置名</div>';
     html += '<div class="config-editor__wm-field"><input type="text" class="config-bottombar__input config-bottombar__input--name" id="inputConfigName" value="' + escapeHtml((data && data.name) || '') + '"></div></div>';
     html += '</div></div>';
     container.innerHTML = html;
@@ -1031,9 +1025,9 @@
     html += '<span class="config-bottombar__warn" id="configWarnMark" style="display:none">有不合格路径</span>';
     html += '<span class="config-bottombar__modified" id="configModifiedHint" style="display:none">配置发生改变</span>';
     html += '<span class="config-bottombar__error config-bottombar__error--inline" id="watermarkFlagError" style="display:none">水印错误</span>';
-    html += '<button class="config-btn config-btn--save" id="btnSaveConfig">' + icon('save', 14) + '覆盖当前配置</button>';
-    html += '<button class="config-btn config-btn--save-today" id="btnSaveToday">' + icon('calendar-plus', 14) + '保存为当日配置</button>';
-    html += '<button class="config-btn config-btn--run" id="btnRunScript">' + icon('play', 14) + '开始制作</button></div>';
+    html += '<button class="config-btn vl-btn vl-btn--lift config-btn--save" id="btnSaveConfig">' + icon('save', 14) + '覆盖当前配置</button>';
+    html += '<button class="config-btn vl-btn vl-btn--lift config-btn--save-today" id="btnSaveToday">' + icon('calendar-plus', 14) + '保存为当日配置</button>';
+    html += '<button class="config-btn vl-btn vl-btn--lift config-btn--run" id="btnRunScript">' + icon('play', 14) + '开始制作</button></div>';
     bar.innerHTML = html;
     // 注意：不可直接传 saveConfig —— 它首参是 noConfirm，直接绑定会让 MouseEvent 顶替该参数（恒真）而跳过确认气泡
     $('btnSaveConfig').addEventListener('click', function () { saveConfig(); });
@@ -1053,6 +1047,8 @@
   }
   // 项目设置了「默认分组数」时：以占位符提示默认值（输入框 value 保持为空，
   // 用户不输入分组数时自动使用该默认值；一旦输入即用自己的分组数）
+
+  // ── 第 5 节：配置快照、预检与编辑器绑定 ───────────────────────────────────────────
   function applyDefaultGroupInput() {
     var inp = $('inputGroupCount');
     if (!inp || !state.activeProject) return;
@@ -1082,13 +1078,15 @@
     // ★ 保存类按钮放宽：保存配置只是写盘（原子写），
     //   与预检测、FFmpeg 环境都无关 —— 允许用户在任务运行/排队期间先"暂存配置"备用。
     if (b1) { b1.disabled = !modified; }
-    // ★ 强联动保护：该配置已有**有效日志**（非 0 字节）→ **额外**禁用「覆盖当前配置」。
+    // ★ 强联动保护：该配置已有**有效日志**时，禁止原地覆盖（但改名除外：改名会连带改名配对日志）。
     //   配置与日志是一对一的「任务正本 + 运行记录」：日志名里嵌着配置名，日志内容又记着那次
     //   任务实际用了哪些片段。就地覆盖会让两者脱钩 —— 复刻按「日志的结构 + 本配置的素材池」
     var hasLog = !!(state.activeVersion && state.activeVersion.hasLog);
+    var nm = $('inputConfigName') ? $('inputConfigName').value.trim() : (state.activeTxt || '');
+    var willRename = !!nm && nm.replace(/\.txt$/i, '') !== String(state.activeTxt || '');
     if (b1) {
-      b1.style.display = hasLog ? 'none' : '';
-      setBtnHint(b1, hasLog ? null : (modified ? null : '配置未发生改变'));
+      b1.style.display = (!willRename && hasLog) ? 'none' : '';
+      setBtnHint(b1, (!willRename && hasLog) ? null : (modified ? null : '配置未发生改变'));
     }
     if (b2) {
       b2.disabled = false;
@@ -1173,7 +1171,7 @@
     else { if (state.selectedLogPaths[key]) delete state.selectedLogPaths[key]; else state.selectedLogPaths[key] = val; }
     var cb = entry.querySelector('.log-entry__check');
     if (cb) cb.checked = !!state.selectedLogPaths[key];
-    entry.classList.toggle('log-entry--selected', !!state.selectedLogPaths[key]);
+    entry.classList.toggle('log-entry--selected', !!state.selectedLogPaths[key]); entry.toggleAttribute('data-selected', !!state.selectedLogPaths[key]);
     refreshLogConfigBar();
   }
   function selectedLogCount() {
@@ -1188,12 +1186,12 @@
     // 左侧：全选(复选框) + 已选计数 + 选择按钮(在已选文字右侧)；复刻模式按钮放最右侧(软件最右下角)
     var html = '<div class="config-bar__left config-bar__left--log">';
     html += '<label class="log-configbar__selall"><input type="checkbox" id="chkLogAll">全选</label>';
-    html += '<span class="log-configbar__count" id="logSelCount">已选 0</span>';
+    html += '<span class="log-configbar__count vl-count" id="logSelCount">已选 0</span>';
     html += '<label class="log-configbar__switch" title="切换选择模式，选择成片进行批量复刻"><input type="checkbox" class="log-configbar__switch-input" id="btnLogSelect"' + (sel ? ' checked' : '') + '><span class="log-configbar__switch-track"><span class="log-configbar__switch-thumb"></span></span><span class="log-configbar__switch-text">选择</span></label>';
     html += '</div>';
     html += '<div class="config-bar__replica" id="logReplicaBtns">';
-    html += '<button class="config-btn config-btn--replica-full" id="btnBatchReplica1" title="对所选成片执行完全复刻">' + icon('repeat', 14) + '完全复刻</button>';
-    html += '<button class="config-btn config-btn--replica-dedup" id="btnBatchReplica2" title="对所选成片执行去重复刻">' + icon('copy', 14) + '去重复刻</button>';
+    html += '<button class="config-btn vl-btn vl-btn--lift config-btn--replica-full" id="btnBatchReplica1" title="对所选成片执行完全复刻">' + icon('repeat', 14) + '完全复刻</button>';
+    html += '<button class="config-btn vl-btn vl-btn--lift config-btn--replica-dedup" id="btnBatchReplica2" title="对所选成片执行去重复刻">' + icon('copy', 14) + '去重复刻</button>';
     html += '</div>';
     bar.innerHTML = html;
     $('btnLogSelect').addEventListener('change', toggleLogSelectMode);
@@ -1243,10 +1241,10 @@
   function batchReplica(mode) {
     if (_envBad()) { notify('运行组件未就绪'); return; }
     // 未进入选择模式时给明确提示
-    if (!state.selectMode) { toast('请先打开右上角「选择」开关并勾选要复刻的成片', true); return; }
+    if (!state.selectMode) { toast('请先打开右上角「选择」开关并勾选要复刻的成片', 'warn'); return; }
     var items = [];
     for (var k in (state.selectedLogPaths || {})) { var v = state.selectedLogPaths[k]; if (v) items.push({ path: (v.path || v), video: v.video || '' }); }
-    if (!items.length) { toast('请先勾选要复刻的成片', true); return; }
+    if (!items.length) { toast('请先勾选要复刻的成片', 'warn'); return; }
     var cnt = items.length, done = 0;
     replicaModeDialog().then(function (sel) {
       if (!sel) { setStatus('已取消复刻'); return; }   // 取消时保留选择状态，便于重新设置
@@ -1276,14 +1274,14 @@
         var sizeBelow = horizontal ? below.clientWidth : below.clientHeight;
         var startPos = horizontal ? e.clientX : e.clientY;
         var minSize = 48;
-        rz.classList.add('config-resizer--active');
+        rz.classList.add('config-resizer--active'); rz.setAttribute('data-active', '1');
         function onMove(ev) {
           var pos = horizontal ? ev.clientX : ev.clientY;
           var delta = pos - startPos;
           above.style.flex = '0 0 ' + Math.max(minSize, sizeAbove + delta) + 'px';
           below.style.flex = '0 0 ' + Math.max(minSize, sizeBelow - delta) + 'px';
         }
-        function onUp() { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); rz.classList.remove('config-resizer--active'); }
+        function onUp() { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); rz.classList.remove('config-resizer--active'); rz.removeAttribute('data-active'); }
         document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
       });
     });
@@ -1348,7 +1346,7 @@
         if (r.status === 'ok') cls = 'precheck--ok';
         else if (r.status === 'warn') cls = 'precheck--warn';
         else if (r.status === 'group') cls = 'precheck--group';
-        if (badge) { badge.className = 'config-path-row__badge ' + cls; badge.textContent = r.text || ''; }
+        if (badge) { badge.className = 'config-path-row__badge vl-count ' + cls; badge.textContent = r.text || ''; }
         else { span.className = 'config-path-row__precheck ' + cls; span.textContent = r.text || ''; }
       });
       // 成片数默认值（预检测视频总数）与「默认分组数」一致：以占位符展示、不写入 value，
@@ -1366,7 +1364,7 @@
         if (row.dataset.deleted === '1') return;
         var span = row.querySelector('.config-path-row__precheck');
         var badge = span ? span.querySelector('.config-path-row__badge') : null;
-        if (badge) { badge.className = 'config-path-row__badge precheck--warn'; badge.textContent = '检测失败'; }
+        if (badge) { badge.className = 'config-path-row__badge vl-count precheck--warn'; badge.textContent = '检测失败'; }
         else { span.className = 'config-path-row__precheck precheck--warn'; span.textContent = '检测失败'; }
       });
       state.precheckInvalid = true;
@@ -1386,8 +1384,8 @@
       btnRefresh.addEventListener('click', function () {
         if (btnRefresh.disabled) return;
         btnRefresh.disabled = true;
-        btnRefresh.classList.add('is-spinning');
-        var restore = function () { btnRefresh.disabled = false; btnRefresh.classList.remove('is-spinning'); };
+        btnRefresh.setAttribute('aria-busy', 'true');
+        var restore = function () { btnRefresh.disabled = false; btnRefresh.removeAttribute('aria-busy'); };
         Promise.resolve(refreshPrecacheFlow()).then(restore, restore);
       });
     }
@@ -1519,6 +1517,8 @@
     container._delegatedChange = onContainerChange;
     container.addEventListener('change', container._delegatedChange);
   }
+
+  // ── 第 6 节：路径与水印表单 ─────────────────────────────────────────────────
   function reindexPathRows() { $('pathList').querySelectorAll('.config-path-row').forEach(function (r, i) { r.dataset.index = i; }); }
   function updatePathCount() { var n = $('pathList').querySelectorAll('.config-path-row').length; var col = document.querySelector('.config-editor__col--paths .config-editor__col-count'); if (col) col.textContent = n; }
   function updateExcludeCount() { var n = $('excludeList').querySelectorAll('.config-exclude-row').length; var col = document.querySelector('.config-editor__col--exclude .config-editor__col-count'); if (col) col.textContent = n; }
@@ -1529,7 +1529,7 @@
     if (existing.indexOf(ex) >= 0) return false;
     var row = document.createElement('div');
     row.className = 'config-exclude-row';
-    row.innerHTML = '<span class="config-exclude-row__path" title="' + escapeHtml(ex) + '">' + escapeHtml(ex) + '</span><button class="config-exclude-row__remove" title="移除排除字段">' + icon('x', 12) + '</button>';
+    row.innerHTML = '<span class="config-exclude-row__path" title="' + escapeHtml(ex) + '">' + escapeHtml(ex) + '</span><button class="config-exclude-row__remove vl-btn vl-btn--icon" title="移除排除字段">' + icon('x', 12) + '</button>';
     list.appendChild(row);
     return true;
   }
@@ -1542,7 +1542,7 @@
   }
   function pathRowHtml(value) {
     var v = value == null ? '' : String(value);
-    return '<span class="config-path-row__drag" draggable="true" title="按住拖动排序">' + icon('grip-vertical', 14) + '</span><label class="config-path-row__checkbox" title="勾选 = 不轮询（添加 = 前缀）"><input type="checkbox" class="config-path-row__check"><span class="config-path-row__check-mark"></span></label><input type="text" class="config-path-row__input" value="' + escapeHtml(v) + '" title="' + escapeHtml(v) + '"><span class="config-path-row__precheck"><span class="config-path-row__badge precheck--pending">检测中…</span></span><button class="config-path-row__browse" title="修改路径">' + icon('pencil', 14) + '</button><button class="config-path-row__open" title="打开文件夹">' + icon('folder-open', 14) + '</button><button class="config-path-row__remove" title="移除路径">' + icon('x', 14) + '</button>';
+    return '<span class="config-path-row__drag" draggable="true" title="按住拖动排序">' + icon('grip-vertical', 14) + '</span><label class="config-path-row__checkbox" title="勾选 = 不轮询（添加 = 前缀）"><input type="checkbox" class="config-path-row__check"><span class="config-path-row__check-mark"></span></label><input type="text" class="config-path-row__input" value="' + escapeHtml(v) + '" title="' + escapeHtml(v) + '"><span class="config-path-row__precheck"><span class="config-path-row__badge vl-count precheck--pending">检测中…</span></span><button class="config-path-row__browse vl-btn vl-btn--icon" title="修改路径">' + icon('pencil', 14) + '</button><button class="config-path-row__open vl-btn vl-btn--icon" title="打开文件夹">' + icon('folder-open', 14) + '</button><button class="config-path-row__remove vl-btn vl-btn--icon" title="移除路径">' + icon('x', 14) + '</button>';
   }
   function addPathRow(path) {
     var p = String(path == null ? '' : path).trim();
@@ -1580,8 +1580,10 @@
       flag.style.display = on ? '' : 'none';
       if (on) flag.textContent = missing ? '水印不存在' : '水印错误';
     }
-    var sec = document.querySelector('.config-editor__col--watermark .config-editor__wm-section');
-    if (sec) sec.classList.toggle('is-watermark-error', !!on);
+    var sec = document.querySelector('[data-region="config-editor-col"][data-kind="watermark"] [data-region="wm-section"]');
+    if (sec) {
+      if (on) sec.setAttribute('data-state', 'error'); else sec.removeAttribute('data-state');
+    }
   }
   // 水印归属判定（可传路径；不传则读当前配置），token 防竞态：仅应用最新一次判定结果
   var _wmCheckToken = 0;
@@ -1615,6 +1617,8 @@
       });
     }
   // 归属确认：当前水印命中其他项目主流时，弹窗让用户选择保存到的目标项目；未命中/取消 → 留在当前项目
+
+  // ── 第 7 节：保存、项目跳转与脚本执行 ────────────────────────────────────────────
   function resolveDestProject() {
     var wmV = state.configData && state.configData.watermark ? String(state.configData.watermark) : '';
     if (!wmV || !state.activeProject) return Promise.resolve(state.activeProject);
@@ -1668,19 +1672,18 @@
           notify('保存失败：' + ((r && r.error) || '未知错误')); return false;
         }).catch(function (e) { notify('保存失败：' + e.message); return false; });
       }
-      // ★ 强联动：已有有效日志的配置**不能就地覆盖**（按钮已禁用，这里兜住键盘回车 / 脚本等
-      //   绕过按钮的路径）。后端 saveConfig 也有一道同样的拦截作为最终防线。
-      //   ⚠ 必须放在「另存到其他项目」分支**之后**：另存是合法出口，不该被当前配置的日志状况拦住。
-      if (state.activeVersion && state.activeVersion.hasLog) {
-        return false;
-      }
       // 配置名改了就地改名（名字随保存一并交给后端，不另发一次请求，避免"改了名但内容没写进新文件"）
       var wantName = ($('inputConfigName') ? $('inputConfigName').value.trim() : '') || state.activeTxt || '';
       var curName = String(state.activeTxt || '');
       var willRename = !!wantName && wantName.replace(/\.txt$/i, '') !== curName;
-      // ⚠ 这里**不再**用 state.activeVersion.hasLog 做前置拦截。
-      // 理由：那份 hasLog 是「打开配置那一刻」的快照（来自 list_versions，而后者读的是日志索引
-      // 缓存），用户中途按提示处理掉日志之后它仍是旧值 —— 结果是改名在请求发出前就被拦死，
+      var hasLog = !!(state.activeVersion && state.activeVersion.hasLog);
+
+      // ★ 强联动：已有有效日志的配置**不能就地覆盖**（改名除外：改名会连带重命名对应日志保持配对关系）。
+      //   若未改名且有有效日志，阻止就地覆盖并提示改用「保存为当日配置」。
+      if (!willRename && hasLog) {
+        toast('该配置已有对应日志，不能覆盖；请改用「保存为当日配置」', 'warn');
+        return false;
+      }
       var go = function () {
         return call('save_config', path, ed.folders, ed.excludes, ed.watermark, wantName).then(function (r) {
           if (r && r.ok) {
@@ -1702,8 +1705,9 @@
       // noConfirm（切换/关闭前确认弹窗场景）：已确认过，跳过「确认覆盖」二次弹窗
       if (noConfirm) return go();
       var msg = willRename
-        ? '将重命名并覆盖：\n' + path + '\n→ ' + path.replace(/[^\\/]+\.txt$/i, wantName.replace(/\.txt$/i, '') + '.txt')
-        : '将覆盖原文件：\n' + path;
+        ? ('将重命名并覆盖：\n' + path + '\n→ ' + path.replace(/[^\\/]+\.txt$/i, wantName.replace(/\.txt$/i, '') + '.txt')
+           + (hasLog ? '\n\n注意：该配置对应的日志文件也会跟着改名，保持复刻配对关系。' : ''))
+        : ('将覆盖原文件：\n' + path);
       return confirmPopover({ title: willRename ? '确认重命名并覆盖' : '确认覆盖', message: msg, okLabel: willRename ? '重命名并覆盖' : '确认覆盖', danger: true }).then(function (ok) {
         if (!ok) { setStatus('已取消保存'); return false; }
         return go();
@@ -1780,8 +1784,8 @@
       state._locateLogPath = info.logPath;
       state.activeLogPath = null; state.activeLogDate = null;
       state.mode = 'log';
-      if (ml) ml.classList.add('mode-toggle--active');
-      if (mf) mf.classList.remove('mode-toggle--active');
+      if (ml) ml.setAttribute('aria-pressed', 'true');
+      if (mf) mf.setAttribute('aria-pressed', 'false');
       jumpToVersionPath(info.txtPath, info.project || state.activeProject);
       return;
     }
@@ -1790,8 +1794,8 @@
     state._locateLogPath = null;
     state.activeLogPath = null; state.activeLogDate = null;
     state.mode = 'filelist';
-    if (ml) ml.classList.remove('mode-toggle--active');
-    if (mf) mf.classList.add('mode-toggle--active');
+    if (ml) ml.setAttribute('aria-pressed', 'false');
+    if (mf) mf.setAttribute('aria-pressed', 'true');
     jumpToVersionPath(info.txtPath, info.project || state.activeProject);
   }
   // 侧栏「新增配置」：在当前选定项目下新建空白配置（今日目录），完成后定位并打开
@@ -1922,6 +1926,8 @@
     }).catch(function () {});
   }
   // 滚动日志成片列表时，右侧同步跳转到第一个可见成片所在行
+
+  // ── 第 8 节：日志列表、下拉与右侧预览 ────────────────────────────────────────────
   function bindLogListScroll(container) {
     var list = container.querySelector('.log-list');
     if (!list) return;
@@ -1940,7 +1946,7 @@
   }
   function buildLogList() {
     var container = $('centerBottom');
-    container.innerHTML = '<div class="center-empty">' + icon('scroll-text', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">正在加载日志…</span></div>';
+    container.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('scroll-text', 24, 'center-empty__icon') + '<span class="center-empty__text">正在加载日志…</span></div>';
     // 按当前选中的日志分支（精确到日志文件）定位查询目录，切换分支后取对应日志成片
     var probeLog = null;
     if (state.activeProject === REPLICA_PROJECT) {
@@ -1963,26 +1969,26 @@
       var q = state.logSearchQuery.trim().toLowerCase();
       if (q) entries = entries.filter(function (en) { return (en.video || '').toLowerCase().indexOf(q) >= 0; });
       if (entries.length === 0) {
-        container.innerHTML = '<div class="center-empty">' + icon('scroll-text', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">' + (q ? '未找到匹配 "' + escapeHtml(state.logSearchQuery) + '" 的成片' : '暂无日志数据') + '</span></div>';
+        container.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('scroll-text', 24, 'center-empty__icon') + '<span class="center-empty__text">' + (q ? '未找到匹配 "' + escapeHtml(state.logSearchQuery) + '" 的成片' : '暂无日志数据') + '</span></div>';
         return;
       }
       var sel = !!state.selectMode;
       var curSel = state.selectedLogPaths || {};
-      var html = '<div class="log-list' + (sel ? ' log-list--selecting' : '') + '">';
+      var html = '<div class="log-list' + (sel ? ' log-list--selecting' : '') + '" data-region="log-list"' + (sel ? ' data-selecting="1"' : '') + '>';
       entries.forEach(function (entry) {
         var clips = entry.clips || [];
         var lp = entry.log_path || '';
         var checked = sel && curSel[normalizePath(lp)];
-        html += '<div class="log-entry' + (checked ? ' log-entry--selected' : '') + '" data-log-path="' + escapeHtml(lp) + '" data-video="' + escapeHtml(entry.video || '') + '">';
+        html += '<div class="log-entry' + (checked ? ' log-entry--selected' : '') + '" data-region="log-entry"' + (checked ? ' data-selected="1"' : '') + ' data-log-path="' + escapeHtml(lp) + '" data-video="' + escapeHtml(entry.video || '') + '">';
         html += '<div class="log-entry__header">';
-        if (sel) html += '<label class="opt-check log-entry__check-wrap"><input type="checkbox" class="log-entry__check"' + (checked ? ' checked' : '') + ' title="选择该成片进行批量复刻"><span class="opt-check__box"></span></label>';
+        if (sel) html += '<label class="vl-check log-entry__check-wrap"><input type="checkbox" class="log-entry__check"' + (checked ? ' checked' : '') + ' title="选择该成片进行批量复刻"><span class="vl-check__box"></span></label>';
         html += '<span class="log-entry__arrow">' + icon('chevron-right', 14) + '</span>' + icon('video', 14);
-        html += '<span class="log-entry__video-name" title="' + escapeHtml(entry.video) + '">' + escapeHtml(entry.video || '（未命名成片）') + '</span>';
-        html += '<span class="log-entry__clip-count">' + clips.length + ' 片段</span>';
-        html += '<button class="log-entry__replica" title="用该日志发起复刻">' + icon('repeat', 13) + '复刻</button>';
+        html += '<span class="log-entry__video-name" data-region="log-entry-name" title="' + escapeHtml(entry.video) + '">' + escapeHtml(entry.video || '（未命名成片）') + '</span>';
+        html += '<span class="log-entry__clip-count vl-count" data-region="log-entry-clip-count">' + clips.length + ' 片段</span>';
+        html += '<button class="log-entry__replica vl-btn" title="用该日志发起复刻">' + icon('repeat', 13) + '复刻</button>';
         html += '</div>';
         html += '<div class="log-entry__clips" style="display:none">';
-        clips.forEach(function (clip) { html += '<div class="log-entry__clip" data-path="' + escapeHtml(clip) + '">' + icon('video', 12) + '<span class="log-entry__clip-path" title="' + escapeHtml(clip) + '">' + escapeHtml(clip) + '</span></div>'; });
+        clips.forEach(function (clip) { html += '<div class="log-entry__clip" data-path="' + escapeHtml(clip) + '">' + icon('video', 12) + '<span class="log-entry__clip-path" data-region="log-entry-clip-path" title="' + escapeHtml(clip) + '">' + escapeHtml(clip) + '</span></div>'; });
         html += '</div></div>';
       });
       html += '</div>';
@@ -1994,7 +2000,7 @@
         if (tries > 1) setTimeout(function () { retryFocus(cont, tries - 1); }, 300);
         else state.focusVideo = null;
       })(container, 8);
-    }).catch(function (e) { container.innerHTML = '<div class="center-empty">' + icon('search-x', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">加载日志失败：' + escapeHtml(e.message) + '</span></div>'; });
+    }).catch(function (e) { container.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('search-x', 24, 'center-empty__icon') + '<span class="center-empty__text">加载日志失败：' + escapeHtml(e.message) + '</span></div>'; });
     container.oncontextmenu = function (e) {
       var clip = e.target.closest('.log-entry__clip');
       if (clip) {
@@ -2118,7 +2124,7 @@
       var html = '';
       items.slice(0, 200).forEach(function (r) {
         html += '<div class="search-dropdown__item" data-project="' + escapeHtml(r.project) + '" data-name="' + escapeHtml(r.name) + '">';
-        html += '<div class="search-dropdown__title">' + escapeHtml(r.name) + '</div>';
+        html += '<div class="search-dropdown__title vl-title">' + escapeHtml(r.name) + '</div>';
         html += '<div class="search-dropdown__meta">' + escapeHtml(r.project) + (r.latest ? ' / ' + escapeHtml(r.latest) : '') + '</div>';
         html += '</div>';
       });
@@ -2141,10 +2147,10 @@
     });
     setTimeout(function () {
       var outside = function (e) { if (!d.contains(e.target)) closeProjDropdown(); };
-      var esc = function (e) { if (e.key === 'Escape') closeProjDropdown(); };
-      d.__outside = outside; d.__esc = esc;
+      var onProjDropdownEsc = function (e) { if (e.key === 'Escape') closeProjDropdown(); };
+      d.__outside = outside; d.__esc = onProjDropdownEsc;
       document.addEventListener('mousedown', outside);
-      document.addEventListener('keydown', esc);
+      document.addEventListener('keydown', onProjDropdownEsc);
     }, 0);
   }
   function onProjectSearchInput() {
@@ -2194,7 +2200,7 @@
       var html = '';
       items.slice(0, 200).forEach(function (r) {
         html += '<div class="search-dropdown__item" data-txt="' + escapeHtml(r.txtPath) + '" data-project="' + escapeHtml(r.project) + '" data-video="' + escapeHtml(r.video) + '" data-log="' + escapeHtml(r.logPath || '') + '">';
-        html += '<div class="search-dropdown__title">' + escapeHtml(r.video) + '</div>';
+        html += '<div class="search-dropdown__title vl-title">' + escapeHtml(r.video) + '</div>';
         html += '<div class="search-dropdown__meta">' + escapeHtml(r.project) + ' / ' + escapeHtml(r.txtName) + ' / ' + escapeHtml(r.label) + '</div>';
         html += '</div>';
       });
@@ -2216,10 +2222,10 @@
     });
     setTimeout(function () {
       var outside = function (e) { if (!d.contains(e.target)) closeLogDropdown(); };
-      var esc = function (e) { if (e.key === 'Escape') closeLogDropdown(); };
-      d.__outside = outside; d.__esc = esc;
+      var onLogDropdownEsc = function (e) { if (e.key === 'Escape') closeLogDropdown(); };
+      d.__outside = outside; d.__esc = onLogDropdownEsc;
       document.addEventListener('mousedown', outside);
-      document.addEventListener('keydown', esc);
+      document.addEventListener('keydown', onLogDropdownEsc);
     }, 0);
   }
   // 批量模式成片搜索绑定（可重复调用：遮罩模式 clone 输入框后由 exit 强制重绑）
@@ -2252,8 +2258,8 @@
     state.focusVideo = video;
     state.activeProject = project;
     state.mode = 'log';
-    $('modeLog').classList.add('mode-toggle--active');
-    $('modeFilelist').classList.remove('mode-toggle--active');
+    $('modeLog').setAttribute('aria-pressed', 'true');
+    $('modeFilelist').setAttribute('aria-pressed', 'false');
     state.logSearchQuery = '';
     var input = $('logSearchInput');
     if (input) input.value = video;
@@ -2299,23 +2305,37 @@
   // 右侧预览栏模式切换按钮组：配置模式显示「实时/原始」，日志模式显示「简化/原始」，与当前模式同步
   function syncRightToggle() {
     var isLog = state.mode === 'log';
-    ['btnPreviewModified', 'btnPreviewRaw'].forEach(function (id) { var el = $(id); if (el) { el.style.display = isLog ? 'none' : ''; el.classList.toggle('preview-toggle--active', id === 'btnPreviewModified' ? !!state.rightPreview : !state.rightPreview); } });
-    ['btnLogSimple', 'btnLogRaw'].forEach(function (id) { var el = $(id); if (el) { el.style.display = isLog ? '' : 'none'; el.classList.toggle('preview-toggle--active', id === 'btnLogSimple' ? state.logViewMode === 'simple' : state.logViewMode === 'raw'); } });
+    ['btnPreviewModified', 'btnPreviewRaw'].forEach(function (id) { var el = $(id); if (el) { el.style.display = isLog ? 'none' : ''; el.setAttribute('aria-pressed', (id === 'btnPreviewModified' ? !!state.rightPreview : !state.rightPreview) ? 'true' : 'false'); } });
+    ['btnLogSimple', 'btnLogRaw'].forEach(function (id) { var el = $(id); if (el) { el.style.display = isLog ? '' : 'none'; el.setAttribute('aria-pressed', (id === 'btnLogSimple' ? state.logViewMode === 'simple' : state.logViewMode === 'raw') ? 'true' : 'false'); } });
   }
   // 退出日志模式时恢复预览面板折叠（仅当进入日志前本就折叠）
   function restorePreviewFromLog() {
     if (!state._sideBeforeLog) return;
     state._sideBeforeLog = false;
-    var rp1 = $('rightPanel');
-    if (rp1) state.previewLastWidth = rp1.clientWidth || state.previewLastWidth;
+    rememberPreviewWidth();
     document.body.setAttribute('data-preview-collapsed', '');
     state.previewCollapsed = true;
     var rb1 = $('previewCollapseRound'); if (rb1) rb1.setAttribute('title', '展开预览面板');
   }
+  /* 折叠前记录预览面板宽度，并清掉内联 width。
+     ⚠ ① 宽度必须用 getBoundingClientRect（**含边框**）：
+        right-panel 有 border-left: 1px，clientWidth 比实际少 1px，
+        拿 clientWidth 记忆、再用它写回 style.width，会「每折叠一次窄 1px」。
+     ⚠ ② 必须清掉内联 style.width：
+        折叠态的收缩是 `body[data-preview-collapsed] .right-panel { width: 0 }`，
+        而内联样式优先级高于它，不清掉的话面板只是 opacity:0、宽度纹丝不动。
+     ⚠ 三处调用（折叠按钮 / 退出日志恢复 / 品牌名片复位）必须共用本函数，
+        否则任一处后续漏改就会复发。 */
+  function rememberPreviewWidth() {
+    var rp = $('rightPanel');
+    if (!rp) return;
+    var w = Math.round(rp.getBoundingClientRect().width);
+    if (w > 0) state.previewLastWidth = w;
+    rp.style.width = '';
+  }
   // 强制折叠右侧预览面板（点击品牌名片复位时使用，回到启动态）
   function collapsePreviewPanel() {
-    var rp = $('rightPanel');
-    if (rp) state.previewLastWidth = rp.clientWidth || state.previewLastWidth;
+    rememberPreviewWidth();
     document.body.setAttribute('data-preview-collapsed', '');
     state.previewCollapsed = true;
     state._sideBeforeLog = false;
@@ -2349,7 +2369,7 @@
     subtitle.title = subtitle.textContent;
     var numHtml = ''; var codeHtml = '';
     lines.forEach(function (line, idx) {
-      numHtml += '<span class="right-panel__line-num">' + (idx + 1) + '</span>';
+      numHtml += '<span class="right-panel__line-num" data-region="line-num">' + (idx + 1) + '</span>';
       var cls = 'right-panel__code-line';
       var t = line == null ? '' : line;
       if (t === '') cls += ' code-line--empty';
@@ -2390,13 +2410,13 @@
     var logPath = state.activeLogPath || (files[0] && files[0].path) || state.activeVersion.path;
     subtitle.textContent = '日志:"' + relToProject(logPath) + '"';
     subtitle.title = subtitle.textContent;
-    if (files.length === 0) { nums.innerHTML = ''; code.innerHTML = '<div style="padding:8px 12px;color:var(--text-tertiary)">暂无日志文件</div>'; return; }
+    if (files.length === 0) { nums.innerHTML = ''; code.innerHTML = '<div style="padding:8px 12px;color:var(--vl-alias-text-tertiary)">暂无日志文件</div>'; return; }
     var numHtml = ''; var codeHtml = ''; var row = 0;
     var inBlock = false; // 简化模式：当前是否处于成片块容器内
     files.forEach(function (f) {
       f.lines.forEach(function (line, li) {
         row++;
-        numHtml += '<span class="right-panel__line-num" data-row="' + row + '">' + row + '</span>';
+        numHtml += '<span class="right-panel__line-num" data-region="line-num" data-row="' + row + '">' + row + '</span>';
         var t = line == null ? '' : line;
         var tt = String(t).trim();
         // 简化模式：去掉原始 txt 自带的分割线行（==== / ---- 等）
@@ -2481,7 +2501,7 @@
     if (!n || n < 1) return;
     var end = Number(endLine);
     if (!end || end < n) end = n;
-    content.querySelectorAll('.right-panel__line-num.log-target, .right-panel__code-line.log-target, .log-block--active').forEach(function (el) { el.classList.remove('log-target', 'log-block--active'); });
+    content.querySelectorAll('.right-panel__line-num.log-target, .right-panel__code-line.log-target, .log-block--active, [data-state="target"]').forEach(function (el) { el.classList.remove('log-target', 'log-block--active'); el.removeAttribute('data-state'); });
     if (state.logViewMode === 'simple') {
       // 简化模式：以成片块为高亮单元（圆角金边浅蓝方块）
       content.querySelectorAll('.log-block').forEach(function (blk) {
@@ -2495,7 +2515,10 @@
       for (var r = n; r <= end; r++) {
         if (skip[r]) continue;
         var num = content.querySelector('.right-panel__line-num[data-row="' + r + '"]');
-        if (num) num.classList.add('log-target'); // 原始模式：仅高亮行号列
+        if (num) {
+          num.classList.add('log-target'); // 原始模式：仅高亮行号列
+          num.setAttribute('data-state', 'target');
+        }
       }
     }
     // 高亮块提至首行：按 DOM 实际位置滚动到预览顶部（行高估算会因简化模式成片块的
@@ -2511,18 +2534,19 @@
       content.scrollTop = Math.max(0, targetTop - 8);
     }
   }
+
+  // ── 第 9 节：状态栏、进度与提示 ───────────────────────────────────────────────
   function setStatus(msg) { try { return VL.ui.status(msg); } catch (e) {} }
   function _statusRender(msg) { var el = $('statusLeft'); if (!el) return; el.classList.remove('status-bar__success'); el.textContent = msg; }
   try { VL.ui.registerStatus(_statusRender); } catch (e) { /* 同上 */ }
 
   /**
    * 需要用户**立刻注意到**的提示：操作被拦下、或操作失败。
-   *
-   * 为什么不能只用 setStatus：那是底部状态栏的一行小字，而用户操作时视线在按钮与表单上，
    */
   function notify(msg, kind) {
     var m = String(msg == null ? '' : msg);
-    try { toast(m, kind === true ? 'error' : (kind || 'error')); } catch (e) {}
+    var k = (kind === 'warn' || kind === 'info' || kind === 'ok') ? kind : 'error';
+    try { toast(m, k); } catch (e) {}
     try { setStatus(m); } catch (e2) {}
   }
 
@@ -2530,15 +2554,15 @@
   // 打开「路径 / 文件夹 / 所在位置」类操作：后端按目标类型分流 ——
   function openInShell(p) {
     return call('open_folder_select', p).then(function (r) {
-      if (r && r.ok === false) { toast('打开失败：' + (r.error || '路径不存在'), true); return; }
-    }).catch(function (e) { toast('打开失败：' + e.message, true); });
+      if (r && r.ok === false) { toast('打开失败：' + (r.error || '路径不存在'), 'error'); return; }
+    }).catch(function (e) { toast('打开失败：' + e.message, 'error'); });
   }
   // 用系统默认程序打开文件（用于「打开文件 / 打开成片 / 打开片段 / 打开日志」）——
   // 与 openInShell 的定位语义区分开：⚠ 两者都调 open_folder_select 会让「打开文件」实际只是定位
   function openFileInShell(p) {
     return call('open_path', p).then(function (r) {
-      if (r && r.ok === false) { toast('打开失败：' + (r.error || '文件不存在'), true); return; }
-    }).catch(function (e) { toast('打开失败：' + e.message, true); });
+      if (r && r.ok === false) { toast('打开失败：' + (r.error || '文件不存在'), 'error'); return; }
+    }).catch(function (e) { toast('打开失败：' + e.message, 'error'); });
   }
   function setStatusDone(msg) { try { return VL.ui.statusDone(msg); } catch (e) {} }
   function _statusDoneRender(msg) { var el = $('statusLeft'); if (!el) return; el.classList.add('status-bar__success'); el.textContent = msg; }
@@ -2653,17 +2677,17 @@
 
   // ── 皮肤切换 ──
   // 皮肤列表按下拉名拼音升序：浅色 < 深色
-  var SKINS = [
-    { id: 'white_blue', label: '浅色', bg: '#F5F5F5', theme: '#4B3FE3' },
-    { id: 'Black_Orange', label: '深色', bg: '#111113', theme: '#FF6600' },
-    { id: 'Maid_Atelier', label: '深海女仆', bg: '#0e1d49', theme: '#c5a468' }
-  ];
+
+  // ── 第 10 节：皮肤、数据刷新与版本切换 ───────────────────────────────────────────
+  // 皮肤列表来自 skins/skins.json（单一事实源），此处不再硬编码
+  var SKINS = window.VL.skins().map(function (s) {
+    return { id: s.id, label: s.label, bg: s.bg, theme: s.theme };
+  });
   function applySkin(id, persist) {
     var target = SKINS.some(function (s) { return s.id === id; }) ? id : SKINS[0].id;
     document.documentElement.setAttribute('data-skin', target);
-    // 缓存到 localStorage：内嵌的设置/引导页在**渲染前**同步读取并应用，
-    // 避免"先按默认皮肤画一帧、再被异步结果改回来"的闪烁（内嵌页与主窗口同源，共享该缓存）
-    try { localStorage.setItem('vl_skin', target); } catch (e) {}
+    // 附属通道：缓存供内嵌页首屏防闪，真相源仍是主进程配置（settings.db / config.json）
+    if (window.VL && window.VL.auxiliary) window.VL.auxiliary.setSkinCache(target);
     // 皮肤行为层热切换：先 dispose 上一皮肤装饰，再 apply 当前皮肤行为（若有）
     if (window.VL_SkinRuntime) window.VL_SkinRuntime.sync(target);
     if (persist) call('set_skin', target);
@@ -2760,8 +2784,8 @@
         state.configData = null; state.logContent = null;
         state.mode = 'log';
         var ml = $('modeLog'), mf = $('modeFilelist');
-        if (ml) ml.classList.add('mode-toggle--active');
-        if (mf) mf.classList.remove('mode-toggle--active');
+        if (ml) ml.setAttribute('aria-pressed', 'true');
+        if (mf) mf.setAttribute('aria-pressed', 'false');
         state.expandedProject = project;
         buildSidebar(false, true);
         // 点击配置＝用户交互：重建动画中则动画结束再判定，无动画直接判定
@@ -2777,8 +2801,8 @@
       state.selectMode = false; state.selectedLogPaths = {};
       state.mode = 'filelist';
       var mlT = $('modeLog'), mfT = $('modeFilelist');
-      if (mfT) mfT.classList.add('mode-toggle--active');
-      if (mlT) mlT.classList.remove('mode-toggle--active');
+      if (mfT) mfT.setAttribute('aria-pressed', 'true');
+      if (mlT) mlT.setAttribute('aria-pressed', 'false');
       state.activeProject = project; state.activeTxt = name;
       // 跳转后自动展开目标配置所在项目（与 jumpToVersionPath 行为一致），树中可见并高亮，避免跳转后侧栏无选中项
       state.expandedProject = project;
@@ -2833,34 +2857,63 @@
   // 回调在确认动作后执行；右上角 ✕ / 遮罩关闭视为取消（中止原动作、返回编辑页面）；
   // 三个按钮行为与配置栏同名按钮一致，「不保存」直接丢弃修改继续原动作。
   function checkConfigModifiedBeforeLeave(afterConfirm, onCancel) {
-    // 日志模式为只读浏览：退出日志（折叠项目/品牌名片/复位视图）不弹未保存拦截，
-    // 配置编辑状态仍保留在内存，切回配置模式后未保存标记照常显示、可继续保存
-    if (state.mode === 'log') { afterConfirm(); return; }
-    if (!state.configModified || !state.configData) { afterConfirm(); return; }
-    showDialog({
-      title: '配置已修改未保存',
-      message: '当前配置已发生修改，丢失修改将无法恢复。',
-      buttons: [
-        { label: '不保存', value: 'discard', cls: 'modal-btn--cfg-discard' },
-        { label: '覆盖当前配置', value: 'overwrite', cls: 'modal-btn--cfg-save' },
-        { label: '保存为当日配置', value: 'today', cls: 'modal-btn--cfg-save-today' }
-      ],
-      // 宽弹窗保证按钮文字不换行
-      cssClass: 'modal-card--wide'
-    }).then(function (choice) {
-      // ✕ / 遮罩关闭 = 取消：中止原动作，返回编辑页面
-      if (choice == null) { if (onCancel) onCancel(); return; }
-      // 不保存：丢弃修改，继续原动作
-      if (choice === 'discard') { afterConfirm(); return; }
-      // 复用配置栏同名按钮逻辑：覆盖当前配置（已确认，跳过覆盖确认二次弹窗）/ 保存为当日配置
-      var go = choice === 'overwrite' ? function () { return saveConfig(true); } : (choice === 'today' ? saveConfigToday : null);
-      if (!go) { afterConfirm(); return; }
-      go().then(function (ok) {
-        if (ok) afterConfirm();
-        else if (onCancel) onCancel();
+    if (typeof afterConfirm === 'function') {
+      if (state.mode === 'log') { afterConfirm(); return; }
+      if (!state.configModified || !state.configData) { afterConfirm(); return; }
+      showDialog({
+        title: '配置已修改未保存',
+        message: '当前配置已发生修改，丢失修改将无法恢复。',
+        buttons: [
+          { label: '不保存', value: 'discard', cls: 'modal-btn--cfg-discard' },
+          { label: '覆盖当前配置', value: 'overwrite', cls: 'modal-btn--cfg-save' },
+          { label: '保存为当日配置', value: 'today', cls: 'modal-btn--cfg-save-today' }
+        ],
+        cssClass: 'modal-card--wide'
+      }).then(function (choice) {
+        if (choice == null) { if (onCancel) onCancel(); return; }
+        if (choice === 'discard') { afterConfirm(); return; }
+        var go = choice === 'overwrite' ? function () { return saveConfig(true); } : (choice === 'today' ? saveConfigToday : null);
+        if (!go) { afterConfirm(); return; }
+        go().then(function (ok) {
+          if (ok) afterConfirm();
+          else if (onCancel) onCancel();
+        });
+      });
+      return;
+    }
+    return new Promise(function (resolve) {
+      if (state.mode === 'log' || !state.configModified || !state.configData) {
+        resolve('ok');
+        return;
+      }
+      showDialog({
+        title: '配置已修改未保存',
+        message: '当前配置已发生修改，是否在退出前保存？',
+        buttons: [
+          { label: '取消', value: 'cancel', cls: 'modal-btn--ghost' },
+          { label: '覆盖当前配置', value: 'overwrite', cls: 'modal-btn--cfg-save' },
+          { label: '保存为当日配置', value: 'today', cls: 'modal-btn--cfg-save-today' }
+        ],
+        cssClass: 'modal-card--wide'
+      }).then(function (choice) {
+        if (!choice || choice === 'cancel') {
+          resolve('cancel');
+          return;
+        }
+        var go = choice === 'overwrite' ? function () { return saveConfig(true); } : (choice === 'today' ? saveConfigToday : null);
+        if (!go) { resolve('cancel'); return; }
+        go().then(function (ok) {
+          if (ok) resolve('ok');
+          else resolve('cancel');
+        }).catch(function () {
+          resolve('cancel');
+        });
+      }).catch(function () {
+        resolve('cancel');
       });
     });
   }
+  window.checkConfigModifiedBeforeLeave = checkConfigModifiedBeforeLeave;
   // 主进程关闭/退出前询问"配置是否有未保存修改"：无修改立即放行；有修改弹三按钮，处理后再回传
   function handleDiscardConfigRequest() {
     var respond = function (action) { var ap = getApi(); if (ap && ap.respond_discard_config) ap.respond_discard_config(action); };
@@ -2978,15 +3031,16 @@
     var pname = state.expandedProject;
     if (!pname) return;
     var tree = $('sidebarTree');
-    var header = tree && tree.querySelector('.tree-project__name.is-filled');
+    var header = tree && tree.querySelector('[data-region="tree-project__name"][data-state="filled"]');
     state.expandedProject = null;
-    var azBar = $('azIndexBar'); if (azBar) azBar.classList.remove('is-show');
+    var azBar = $('azIndexBar'); if (azBar) azBar.removeAttribute('data-show');
     if (!header) return;
-    header.classList.remove('is-filled');
+        header.removeAttribute('data-state');
     var bdg = header.querySelector('.tree-project__badge');
     if (bdg) {
-      bdg.classList.remove('tree-project__badge--static');
+      bdg.classList.remove('tree-project__badge--static'); bdg.removeAttribute('data-static');
       bdg.classList.add('tree-project__badge--leave');
+      bdg.setAttribute('data-state', 'leave');
     }
     var wrap = header.parentElement ? header.parentElement.querySelector('.tree-project__items') : null;
     if (wrap) wrap.classList.add('tree-project__items--leaving');
@@ -3003,7 +3057,7 @@
     state._logBranchToken = null;
     var bar = $('configBar'); if (bar) bar.innerHTML = '';
     var act = $('sidebarTree').querySelector('.tree-txt-item--active');
-    if (act) act.classList.remove('tree-txt-item--active');
+    if (act) { act.classList.remove('tree-txt-item--active'); act.removeAttribute('data-state'); }
     // 收回项目/品牌名片视为退出日志模式：进入日志时若折叠，此处恢复折叠
     restorePreviewFromLog();
     buildDateBranches(); buildCenterBottom(); buildRightPanel();
@@ -3023,6 +3077,7 @@
         var mTree = $('sidebarTree');
         if (mTree) mTree.querySelectorAll('.mask-proj-item--active').forEach(function (el) {
           el.classList.remove('mask-proj-item--active');
+          el.removeAttribute('data-state');
         });
         buildMaskCenter(); buildMaskConfigBar();
         setStatus('已返回遮罩叠加项目列表');
@@ -3069,15 +3124,15 @@
         var azBar = $('azIndexBar');
         if (!willExpand) {
           // 折叠：项目名反向收回 + azbar 收回；配置区整体从上到下渐隐，重建后仅展开项目下方的项目渐显
-          projectHeader.classList.remove('is-filled');
+          projectHeader.removeAttribute('data-state');
           var bdgFold = projectHeader.querySelector('.tree-project__badge');
           if (bdgFold) {
             // 摘除切换配置时加的 --static（animation:none 特异性高于 --leave 的滑出动画），
             // 让收回时的 az-badge-out 滑出动画正常播放
-            bdgFold.classList.remove('tree-project__badge--static');
+            bdgFold.classList.remove('tree-project__badge--static'); bdgFold.removeAttribute('data-static');
             bdgFold.classList.add('tree-project__badge--leave');
           }
-          if (azBar) azBar.classList.remove('is-show');
+          if (azBar) azBar.removeAttribute('data-show');
           state.expandedProject = null;
           var itemWrap = $('sidebarTree').querySelector('.tree-project__items');
           if (itemWrap) itemWrap.classList.add('tree-project__items--leaving');
@@ -3105,14 +3160,14 @@
         //。
         var doExpand = function () {
           state.expandedProject = pname;
-          var oldHeader = $('sidebarTree').querySelector('.tree-project__name.is-filled');
+          var oldHeader = $('sidebarTree').querySelector('[data-region="tree-project__name"][data-state="filled"]');
           var oldWrap = $('sidebarTree').querySelector('.tree-project__items');
           if (oldHeader) {
-            oldHeader.classList.remove('is-filled');
+                        oldHeader.removeAttribute('data-state');
             var bdgOld = oldHeader.querySelector('.tree-project__badge');
             if (bdgOld) {
               // 与折叠分支一致：先摘除 --static 再播 --leave 收回动画
-              bdgOld.classList.remove('tree-project__badge--static');
+              bdgOld.classList.remove('tree-project__badge--static'); bdgOld.removeAttribute('data-static');
               bdgOld.classList.add('tree-project__badge--leave');
             }
           }
@@ -3134,11 +3189,11 @@
             }
             if (newHeader) {
               // 一次性动画类驱动填充（remove 后重加即可重新播放），避免过渡触发时序导致部分项目直接变色
-              newHeader.classList.add('is-filled');
-              if (newHeader.classList.contains('is-filling')) newHeader.classList.remove('is-filling');
+                            newHeader.setAttribute('data-state', 'filled');
+              newHeader.removeAttribute('data-anim');
               void newHeader.offsetWidth;
-              newHeader.classList.add('is-filling');
-              window.setTimeout(function () { newHeader.classList.remove('is-filling'); }, 400);
+              newHeader.setAttribute('data-anim', 'fill');
+              window.setTimeout(function () { newHeader.removeAttribute('data-anim'); }, 400);
             }
           };
           if (oldHeader || oldWrap) { window.setTimeout(applyExpand, 50); } else { applyExpand(); }
@@ -3289,7 +3344,7 @@
           });
         }
       } catch (e) {}
-      state.selectMode = false; state.selectedLogPaths = {}; state.mode = 'filelist'; $('modeFilelist').classList.add('mode-toggle--active'); $('modeLog').classList.remove('mode-toggle--active'); buildDateBranches(); buildCenterBottom(); buildRightPanel();
+      state.selectMode = false; state.selectedLogPaths = {}; state.mode = 'filelist'; $('modeFilelist').setAttribute('aria-pressed', 'true'); $('modeLog').setAttribute('aria-pressed', 'false'); buildDateBranches(); buildCenterBottom(); buildRightPanel();
     });
     $('modeLog').addEventListener('click', function () {
       // 视图切换进日志（与「日志 → 配置」同一入口、同一理由：这一步会改变按钮可用性）
@@ -3301,7 +3356,7 @@
           });
         }
       } catch (e) {}
-      state.mode = 'log'; state._fromConfig = true; $('modeLog').classList.add('mode-toggle--active'); $('modeFilelist').classList.remove('mode-toggle--active'); buildDateBranches(); buildCenterBottom(); buildRightPanel(); });
+      state.mode = 'log'; state._fromConfig = true; $('modeLog').setAttribute('aria-pressed', 'true'); $('modeFilelist').setAttribute('aria-pressed', 'false'); buildDateBranches(); buildCenterBottom(); buildRightPanel(); });
     $('searchInput').addEventListener('input', onProjectSearchInput);
     bindBatchLogSearch(); // 批量模式成片搜索（遮罩模式 clone 输入框后由 exit 强制重绑）
     // ── 左下角菜单按钮：刷新配置列表 / 选择路径 / 重置预检测缓存 / 设置 ──
@@ -3353,7 +3408,7 @@
       if (mob) mob.addEventListener('click', function () {
         closeMenu();
         // 本体 Electron：经主进程打开系统默认浏览器；浏览器侧：新标签打开当前访问地址
-        if (VL.host.isHttp) {
+        if (!VL.host.isElectron) {
           try { window.open(location.href); setStatus('已在新标签页打开浏览器访问地址'); return; } catch (e) {}
         }
         var api2 = getApi();
@@ -3366,8 +3421,8 @@
     // 标题栏「视频处理」入口：独立非模态窗口（与设置窗口不同，可与主窗口并排操作）
     var wtt = $('winToolToggle');
     if (wtt) wtt.addEventListener('click', function () { call('open_tool_window').catch(function () { notify('打开视频处理窗口失败'); }); });
-    $('btnPreviewRaw').addEventListener('click', function () { state.rightPreview = false; $('btnPreviewRaw').classList.add('preview-toggle--active'); $('btnPreviewModified').classList.remove('preview-toggle--active'); buildRightPanel(); });
-    $('btnPreviewModified').addEventListener('click', function () { state.rightPreview = true; $('btnPreviewModified').classList.add('preview-toggle--active'); $('btnPreviewRaw').classList.remove('preview-toggle--active'); buildRightPanel(); });
+    $('btnPreviewRaw').addEventListener('click', function () { state.rightPreview = false; $('btnPreviewRaw').setAttribute('aria-pressed', 'true'); $('btnPreviewModified').setAttribute('aria-pressed', 'false'); buildRightPanel(); });
+    $('btnPreviewModified').addEventListener('click', function () { state.rightPreview = true; $('btnPreviewModified').setAttribute('aria-pressed', 'true'); $('btnPreviewRaw').setAttribute('aria-pressed', 'false'); buildRightPanel(); });
     $('btnLogSimple').addEventListener('click', function () { state.logViewMode = 'simple'; syncRightToggle(); renderLogRightPanel(); });
     $('btnLogRaw').addEventListener('click', function () { state.logViewMode = 'raw'; syncRightToggle(); renderLogRightPanel(); });
     $('btnExternalEdit').addEventListener('click', function () { if (!state.activeVersion) return flashNeedSelect(); var p = state.activeVersion.path; if (String(p).indexOf(REPLICA_MARK) === 0) { var lf = state.logFiles || []; var cur = null; if (state.activeLogPath) cur = lf.find(function (f) { return f.path === state.activeLogPath; }); if (!cur && state.activeLogDate) cur = lf.find(function (f) { return f.date === state.activeLogDate; }); if (!cur && lf.length) cur = lf[lf.length - 1]; if (cur) p = cur.path; } call('external_edit', p); });
@@ -3377,7 +3432,7 @@
       // 拖拽调宽交互只绑在按钮本体上；铆钉栏不可见、无功能（仅定位锚定）
       rz.addEventListener('mousedown', function (e) {
         e.preventDefault();
-        var startX = e.clientX, startW = sidebarEl.clientWidth;
+        var startX = e.clientX, startW = Math.round(sidebarEl.getBoundingClientRect().width);
         function onMove(ev) { var w = Math.max(285, Math.min(520, startW + (ev.clientX - startX))); sidebarEl.style.width = w + 'px'; }
         function onUp() { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); }
         document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
@@ -3393,7 +3448,7 @@
       function togglePreviewCollapsed() {
         var isCollapsed = document.body.hasAttribute('data-preview-collapsed');
         if (isCollapsed) {
-          // 展开：恢复记忆宽度
+          // 展开：恢复记忆宽度（写内联 width，因为折叠时已把它清掉）
           document.body.removeAttribute('data-preview-collapsed');
           rp.style.display = '';
           var targetW = Math.max(240, state.previewLastWidth || 320);
@@ -3401,8 +3456,8 @@
           state.previewCollapsed = false;
           if (roundBtn) roundBtn.setAttribute('title', '折叠预览面板');
         } else {
-          // 折叠：记录当前宽度后隐藏
-          state.previewLastWidth = rp.clientWidth || state.previewLastWidth;
+          // 折叠：记宽 + 清内联宽度（细节见 rememberPreviewWidth 的注释）
+          rememberPreviewWidth();
           document.body.setAttribute('data-preview-collapsed', '');
           state.previewCollapsed = true;
           if (roundBtn) roundBtn.setAttribute('title', '展开预览面板');
@@ -3415,7 +3470,7 @@
         e.preventDefault();
         // 拖拽期间禁用面板 width 过渡：style.width 逐帧即时生效，不等过渡动画
         rp.style.transition = 'none';
-        var startX = e.clientX, startW = rp.clientWidth;
+        var startX = e.clientX, startW = Math.round(rp.getBoundingClientRect().width);
         function onVMove(ev) {
           var w = Math.max(240, Math.min(720, startW - (ev.clientX - startX)));
           rp.style.width = w + 'px'; state.previewLastWidth = w;
@@ -3431,6 +3486,8 @@
       if (roundBtn) roundBtn.addEventListener('click', togglePreviewCollapsed);
     }
   }
+
+  // ── 第 11 节：路径选择、关闭行为与更新提示 ─────────────────────────────────────────
   function choosePath() {
     showBusy('正在检测工作路径文件，请稍候…');
     call('choose_workdir').then(function (r) {
@@ -3459,14 +3516,14 @@
     overlay.className = 'modal-overlay';
     var card = document.createElement('div');
     card.className = 'modal-card modal-card--close';
-    card.innerHTML = '<button type="button" class="modal-close" title="关闭">✕</button>' +
-      '<div class="modal__title">关闭主窗口</div>' +
+    card.innerHTML = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>' +
+      '<div class="modal__title vl-title">关闭主窗口</div>' +
       '<div class="modal__message">请选择关闭主窗口后的行为：</div>' +
       '<div class="modal__close-foot">' +
-      '<label class="opt-check"><input type="checkbox" id="closeRemindChk"><span class="opt-check__box"></span><span>不再询问</span></label>' +
-      '<div class="modal__actions">' +
-      '<button type="button" class="modal-btn" id="cbCloseTray">最小化至系统托盘</button>' +
-      '<button type="button" class="modal-btn modal-btn--danger" id="cbCloseExit">退出软件</button>' +
+      '<label class="vl-check"><input type="checkbox" id="closeRemindChk"><span class="vl-check__box"></span><span>不再询问</span></label>' +
+      '<div class="modal__actions vl-toolbar">' +
+      '<button type="button" class="modal-btn vl-btn vl-btn--lift" id="cbCloseTray">最小化至系统托盘</button>' +
+      '<button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--danger" id="cbCloseExit">退出软件</button>' +
       '</div>' +
       '</div>';
     overlay.appendChild(card);
@@ -3523,10 +3580,11 @@
       if (later) later.textContent = custom.later || '取消';
       if (now) now.textContent = custom.now || '确定';
     } else if (_bannerState === 'downloaded') {
-      if (title) title.textContent = '更新文件已就绪';
-      if (desc) desc.textContent = '是否立即重启并安装？';
-      if (later) later.textContent = '取消';
-      if (now) now.textContent = '重启并安装';
+      var latestVer = ((info && info.latest) || '');
+      if (title) title.textContent = latestVer ? ('新版本 v' + latestVer + ' 已就绪') : '新版本已就绪';
+      if (desc) desc.textContent = '点击立即重启完成升级；如不重启，将在下次退出时自动替换';
+      if (later) later.textContent = '稍后';
+      if (now) now.textContent = '立即重启替换';
     } else {
       if (title) title.textContent = '发现新版本 v' + ((info && info.latest) || '');
       if (desc) desc.textContent = '当前版本 v' + ((info && info.current) || '') + ' · 点击立即更新获取最新功能';
@@ -3652,11 +3710,12 @@
       }
       now.disabled = true;
       if (_bannerState === 'downloaded') {
-        setStatus('正在准备安装更新…');
-        if (!gp.apply_update) { now.disabled = false; return; }
+        now.textContent = '正在准备重启…';
+        setStatus('正在准备重启…');
+        if (!gp.apply_update) { now.disabled = false; now.textContent = '立即重启替换'; return; }
         gp.apply_update().then(function (r) {
-          if (r && r.ok === false) { now.disabled = false; notify((r && r.error) || '启动更新失败'); }
-        }).catch(function () { now.disabled = false; notify('启动更新失败'); });
+          if (r && r.ok === false) { now.disabled = false; now.textContent = '立即重启替换'; notify((r && r.error) || '启动更新失败'); }
+        }).catch(function () { now.disabled = false; now.textContent = '立即重启替换'; notify('启动更新失败'); });
       } else {
         // 第一步：仅下载更新包（连接服务器阶段先给提示，随后出现 0% 进度条）
         setStatus('正在连接更新服务器…');
@@ -3700,6 +3759,17 @@
       hideUpdateBanner();
       setStatus('更新包已就绪，正在重启应用…');
     });
+    if (upd.on_app_upgraded_notice) {
+      upd.on_app_upgraded_notice(function (data) {
+        if (!data || !data.notes) return;
+        showDialog({
+          title: '已升级到 v' + (data.version || ''),
+          message: data.notes,
+          buttons: [{ label: '知道了', value: 'ok', cls: 'modal-btn--primary' }],
+          cssClass: 'modal-card--changelog'
+        });
+      });
+    }
     // FFmpeg 环境自愈：复用更新提示条与状态栏进度条（文案与来源不同）
     // 缺失由**启动自动下载**处理（不弹确认）；此横幅只在「下载失败」时出现 → 文案按失败说，按钮是重试
     if (upd.on_env_fix_available) upd.on_env_fix_available(function (info) {
@@ -3714,7 +3784,7 @@
     // 运行期环境失效（用的时候才发现）：吐司比横幅更醒目，落在当前视野内
     if (upd.on_env_lost) upd.on_env_lost(function (info) {
       var who = (info && info.missing) ? info.missing : 'FFmpeg / FFprobe';
-      toast(who + ' 不可用，请重新下载组件', true);
+      toast(who + ' 不可用，请重新下载组件', 'warn');
     });
     // 组件下载进度：**进度事件自闭环**（done / error 也在这里收尾）——
     // ⚠ 不能只靠 env_fix_done：那条事件只在「界面点重新下载」的 IPC 路径发出，
@@ -3757,7 +3827,7 @@
 
   // 轻量 Markdown 渲染（标题 / 有序无序列表 / 表格 / 引用 / 行内链接与粗体 / 代码块 / 空行）
   function renderMdMd(text) {
-    var esc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+    var esc = VL.esc;   // HTML 转义：实现见 common.js
     function inline(s) {
       s = String(s == null ? '' : s).replace(/<img[^>]*>/gi, '');
       s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, ''); // 剥离 markdown 图片语法（badge 图等）
@@ -3832,9 +3902,9 @@
     var card = document.createElement('div');
     card.className = 'modal-card changelog-card';
     card.innerHTML =
-      '<button type="button" class="modal-close" title="关闭">✕</button>' +
+      '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>' +
       '<div class="changelog-card__body"></div>' +
-      '<div class="changelog-card__actions"><button type="button" class="modal-btn modal-btn--primary">知道了</button></div>';
+      '<div class="changelog-card__actions vl-toolbar"><button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-region="modal-btn" data-kind="primary">知道了</button></div>';
     var body = card.querySelector('.changelog-card__body');
     body.innerHTML = renderMdMd(content);
     var done = function () {
@@ -3972,6 +4042,8 @@
     if (!bad) { if (typeof refreshLogConfigBar === 'function') refreshLogConfigBar(); applyPrecheckValidity(); refreshConfigModified(); }
   }
   // ════════════ 遮罩叠加模式（复用主窗口：左侧项目 / 右侧配置 / 底部输出+启动） ════════════
+
+  // ── 第 12 节：遮罩（批量）模式 ───────────────────────────────────────────────
   var maskState = {
     on: false, projects: [], project: null, mode: 1, view: 'config', search: '',
     maskLogBranch: '', // 日志视图当前选中的日期分支（对应某日志文件路径，空=自动最新）
@@ -4339,7 +4411,7 @@
     showModeMask('正在进入遮罩叠加模式…');
     afterModeMask(function () {
       maskState.on = true; maskResetSession(); maskState.view = 'config';
-      document.body.classList.add('mask-mode');
+      document.body.dataset.mask = '1';
       updateWinModeLabel(); // 标题栏模式按钮 → 遮罩叠加
       // 遮罩模式不使用右侧预览栏：记录进入前展开状态，进入即强制折叠
       maskState._sideBefore = !document.body.hasAttribute('data-preview-collapsed');
@@ -4375,10 +4447,10 @@
     var top = $('centerTop');
     if (top) {
       top.innerHTML = '<div class="center-top__header">' +
-        '<span class="center-top__title">遮罩叠加</span>' +
+        '<span class="center-top__title vl-title">遮罩叠加</span>' +
         '<div class="center-top__toggles">' +
-        '<button class="mode-toggle' + (maskState.view === 'config' ? ' mode-toggle--active' : '') + '" data-maskview="config" id="maskViewConfig">' + icon('list', 12) + '配置</button>' +
-        '<button class="mode-toggle' + (maskState.view === 'log' ? ' mode-toggle--active' : '') + '" data-maskview="log" id="maskViewLog">' + icon('scroll-text', 12) + '日志</button>' +
+        '<button class="mode-toggle vl-tab" data-region="mode-toggle" aria-pressed="' + (maskState.view === 'config' ? 'true' : 'false') + '" data-maskview="config" id="maskViewConfig">' + icon('list', 12) + '配置</button>' +
+        '<button class="mode-toggle vl-tab" data-region="mode-toggle" aria-pressed="' + (maskState.view === 'log' ? 'true' : 'false') + '" data-maskview="log" id="maskViewLog">' + icon('scroll-text', 12) + '日志</button>' +
         '</div></div>' +
         '<div class="center-top__dates" id="maskDateBranches"></div>' +
         '<div class="center-top__ornament-host" id="maskOrnamentHost" aria-hidden="true"></div>';
@@ -4417,10 +4489,10 @@
     var top = $('centerTop');
     if (!top) return;
     top.innerHTML = '<div class="center-top__header">' +
-      '<span class="center-top__title">日期分支</span>' +
+      '<span class="center-top__title vl-title">日期分支</span>' +
       '<div class="center-top__toggles">' +
-      '<button class="mode-toggle mode-toggle--active" data-mode="filelist" id="modeFilelist">' + icon('list', 12) + '配置列表</button>' +
-      '<button class="mode-toggle" data-mode="log" id="modeLog">' + icon('scroll-text', 12) + '日志</button>' +
+      '<button class="mode-toggle vl-tab" data-region="mode-toggle" aria-pressed="true" data-mode="filelist" id="modeFilelist">' + icon('list', 12) + '配置列表</button>' +
+      '<button class="mode-toggle vl-tab" data-region="mode-toggle" aria-pressed="false" data-mode="log" id="modeLog">' + icon('scroll-text', 12) + '日志</button>' +
       '</div></div>' +
       '<div class="center-top__dates" id="dateBranches"></div>';
     // 恢复右侧预览结构（遮罩模式重写过 rightPanelContent，行号/代码容器需重建）
@@ -4432,11 +4504,11 @@
     var bar = $('configBar'); if (bar) bar.innerHTML = '';
     var mf2 = $('modeFilelist'), ml2 = $('modeLog');
     if (mf2) mf2.addEventListener('click', function () {
-      state.mode = 'filelist'; mf2.classList.add('mode-toggle--active'); if (ml2) ml2.classList.remove('mode-toggle--active');
+      state.mode = 'filelist'; mf2.setAttribute('aria-pressed', 'true'); if (ml2) ml2.setAttribute('aria-pressed', 'false');
       buildDateBranches(); buildCenterBottom(); buildRightPanel();
     });
     if (ml2) ml2.addEventListener('click', function () {
-      state.mode = 'log'; ml2.classList.add('mode-toggle--active'); if (mf2) mf2.classList.remove('mode-toggle--active');
+      state.mode = 'log'; ml2.setAttribute('aria-pressed', 'true'); if (mf2) mf2.setAttribute('aria-pressed', 'false');
       buildDateBranches(); buildCenterBottom(); buildRightPanel();
     });
     updateModeToggle();
@@ -4456,7 +4528,7 @@
     showModeMask('正在返回配置管理模式…');
     afterModeMask(function () {
       maskState.on = false; maskResetSession();
-      document.body.classList.remove('mask-mode');
+      delete document.body.dataset.mask;   // 同上
       updateWinModeLabel(); // 标题栏模式按钮 → 配置管理
       // 还原进入遮罩前右栏的展开状态（遮罩模式强制折叠，退出恢复）
       if (maskState._sideBefore) {
@@ -4472,7 +4544,7 @@
       refreshData(true, '正在恢复视图…', function () {
         var az = $('azIndexBar'); if (az) az.style.display = '';
         var si = $('logSearchInput'); if (si) si.value = '';
-        bindBatchLogSearch(true); // 搜索框曾被遮罩 clone：强制恢复批量成片搜索监听
+        bindBatchLogSearch(true); // 恢复批量成片搜索监听
         // 对称还原：批量模式原本未选中配置时（refreshData 不会自动重绘中心区），
         // 需显式重建批量空视图，避免残留遮罩的中间内容
         if (!state.activeTxt) {
@@ -4501,22 +4573,22 @@
     }
     maskState.projects.forEach(function (p) {
       var active = maskState.project && maskState.project.name === p.name;
-      html += '<div class="mask-proj-item' + (active ? ' mask-proj-item--active' : '') + '" data-maskproj="' + escapeHtml(p.name) + '">' +
+      html += '<div class="mask-proj-item' + (active ? ' mask-proj-item--active' : '') + '" data-region="mask-proj-item"' + (active ? ' data-state="active"' : '') + ' data-maskproj="' + escapeHtml(p.name) + '">' +
         icon('folder', 16, 'mask-proj-item__icon') +
-        '<span class="mask-proj-item__name">' + escapeHtml(p.name) + '</span>' +
+        '<span class="mask-proj-item__name" data-region="mask-proj-item-name">' + escapeHtml(p.name) + '</span>' +
         // 软件内新建、尚未放素材的项目：说「暂无素材」而不是「0种遮罩」——
         // 后者读起来像"这个项目坏了/是空的"，前者才是实情（等用户放 .mov 进来即可）
-        '<span class="mask-proj-item__badge">' + (p.isEmptyProject
+        '<span class="mask-proj-item__badge vl-count" data-region="mask-proj-item-badge">' + (p.isEmptyProject
           ? '暂无素材'
           : ((p.themeCount != null ? p.themeCount : (p.themes ? p.themes.length : 0)) + '种遮罩')) + '</span></div>';
     });
     tree.innerHTML = html;
     // 列表重建后选中项一出生就带 active，::before 的 transition 无从触发（没有 0→1 的变化），
-    // 补一次性 az-fill 划入动画 —— 与批量项目名（.is-filling）同款处理
+    // 补一次性 az-fill 划入动画 —— 与批量项目名（data-anim="fill"）同款处理
     var maskActiveEl = tree.querySelector('.mask-proj-item--active');
     if (maskActiveEl) {
-      maskActiveEl.classList.add('is-filling');
-      window.setTimeout(function () { maskActiveEl.classList.remove('is-filling'); }, 400);
+      maskActiveEl.setAttribute('data-anim', 'fill');
+      window.setTimeout(function () { maskActiveEl.removeAttribute('data-anim'); }, 400);
     }
     tree.querySelectorAll('.mask-proj-item').forEach(function (el) {
       el.addEventListener('click', function () { selectMaskProject(el.getAttribute('data-maskproj')); });
@@ -4544,19 +4616,19 @@
       var card = document.createElement('div');
       card.className = 'modal-card modal-card--wm';
       card.innerHTML =
-        '<button type="button" class="modal-close" title="关闭">✕</button>' +
-        '<div class="modal__title">' + (isNew ? "新建项目" : "项目设置") + '</div>' +
+        '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>' +
+        '<div class="modal__title vl-title">' + (isNew ? "新建项目" : "项目设置") + '</div>' +
         '<div class="modal__wm-body">' +
         projectNameRowHtml(projectName, isNew) +
-        '<div class="wm-section-title">默认输出文件夹</div>' +
-        '<div class="wm-row"><span class="wm-row__label">输出路径</span><div class="wm-row__ops">' +
+        '<div class="wm-section-title vl-title">默认输出文件夹</div>' +
+        '<div class="wm-row"><span class="wm-row__label">输出路径</span><div class="wm-row__ops vl-toolbar">' +
         '<input type="text" class="wm-row__input" id="maskDefaultOutInput" style="flex:1; min-width:0" placeholder="' + escapeHtml(projPath) + '" value="' + escapeHtml(curDir) + '" spellcheck="false">' +
-        '<button type="button" class="modal-btn" id="maskDefaultOutPick">选择文件夹</button>' +
+        '<button type="button" class="modal-btn vl-btn vl-btn--lift" id="maskDefaultOutPick">选择文件夹</button>' +
         '</div></div>' +
         '</div>' +
-        '<div class="modal__actions">' +
-        '<button type="button" class="modal-btn" data-mp2-act="cancel">取消</button>' +
-        '<button type="button" class="modal-btn modal-btn--primary" data-mp2-act="save">保存</button>' +
+        '<div class="modal__actions vl-toolbar">' +
+        '<button type="button" class="modal-btn vl-btn vl-btn--lift" data-mp2-act="cancel">取消</button>' +
+        '<button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-region="modal-btn" data-kind="primary" data-mp2-act="save">保存</button>' +
         '</div>';
       overlay.appendChild(card);
       document.body.appendChild(overlay);
@@ -4574,17 +4646,17 @@
         var nmEl = card.querySelector('#projNameInput');
         var nm = String((nmEl && nmEl.value) || '').trim();
         var bad = validateProjectName(nm);
-        if (bad) { toast(bad, true); if (nmEl) nmEl.focus(); return; }
+        if (bad) { toast(bad, 'warn'); if (nmEl) nmEl.focus(); return; }
         // 先落「新建 / 改名」，再用（新）名字保存设置 —— 设置键按项目名存，顺序不能反
         var nameStep;
         if (isNew) nameStep = call('create_project', nm, 'mask');
         else if (nm !== projectName) nameStep = call('rename_project', projectName, nm, 'mask');
         else nameStep = Promise.resolve({ ok: true, name: nm });
         nameStep.then(function (nr) {
-          if (!nr || !nr.ok) { toast((nr && nr.error) || '操作失败', true); return; }
+          if (!nr || !nr.ok) { toast((nr && nr.error) || '操作失败', 'error'); return; }
           var useName = (nr && nr.name) || nm;
           return call('set_mask_default_dir', useName, v).then(function (r) {
-            if (!r || !r.ok) { toast('保存失败：' + ((r && r.error) || '未知错误'), true); return; }
+            if (!r || !r.ok) { toast('保存失败：' + ((r && r.error) || '未知错误'), 'error'); return; }
             toast(isNew ? '项目已创建' : '已保存项目设置', 'ok');
             closeDlg();
             // 正在编辑该项目时刷新底栏占位符（改名后按新名比对）
@@ -4594,9 +4666,9 @@
             }
             if (typeof refreshMaskProjects === 'function') { try { refreshMaskProjects(); } catch (e) {} }
           });
-        }).catch(function (err) { toast('保存失败：' + ((err && err.message) || err), true); });
+        }).catch(function (err) { toast('保存失败：' + ((err && err.message) || err), 'error'); });
       });
-    }).catch(function (err) { toast('读取项目设置失败：' + err.message, true); });
+    }).catch(function (err) { toast('读取项目设置失败：' + err.message, 'error'); });
   }
   function selectMaskProject(name) {
     var p = maskState.projects.find(function (x) { return x.name === name; });
@@ -4622,15 +4694,19 @@
     // 切换项目：仅更新侧栏 active 高亮（不整树重建，列表已渲染），
     // 保证缎带展开/收回的 scaleX 过渡动画完整播放；不重建顶部栏，header/装饰由 data 切换驱动
     document.querySelectorAll('.mask-proj-item').forEach(function (el) {
-      el.classList.toggle('mask-proj-item--active', el.getAttribute('data-maskproj') === name);
+      var on = el.getAttribute('data-maskproj') === name;
+      el.classList.toggle('mask-proj-item--active', on);
+      /* ⚠ 同步 data-state，供皮肤状态选择器消费 */
+      if (on) el.setAttribute('data-state', 'active');
+      else el.removeAttribute('data-state');
     });
     // 切换项目不立即渲染中间区：先用加载占位，等会话恢复/自动扫描完成后一次性渲染，
     // 避免「立即渲染 + 恢复后重绘」造成配置/日志视图各刷新两次
     buildMaskConfigBar();
     var cb0 = $('centerBottom');
     if (cb0) cb0.innerHTML = maskState.view === 'log'
-      ? '<div class="mask-config__hint mask-config__hint--center">正在加载日志…</div>'
-      : '<div class="mask-config__hint mask-config__hint--center">正在加载项目「' + escapeHtml(p.name) + '」…</div>';
+      ? '<div class="mask-config__hint vl-hint mask-config__hint--center">正在加载日志…</div>'
+      : '<div class="mask-config__hint vl-hint mask-config__hint--center">正在加载项目「' + escapeHtml(p.name) + '」…</div>';
     setStatus('已选择遮罩叠加项目：' + p.name);
     // 会话恢复/扫描完成后统一渲染一次（配置视图依赖恢复数据，日志视图此时初始化）
     function maskRerenderAfterRestore() {
@@ -4684,42 +4760,42 @@
     if (!panel) return;
     if (!maskState.project) {
       if (!maskState.projects.length) {
-        panel.innerHTML = '<div class="center-empty">' + icon('layers', 24, 'center-empty__icon') +
-          '<span style="font-size:var(--body-sm-font-size)">暂无遮罩叠加项目<br>请在 菜单-设置-遮罩叠加 配置工作路径后重试</span></div>';
+        panel.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('layers', 24, 'center-empty__icon') +
+          '<span class="center-empty__text">暂无遮罩叠加项目<br>请在 菜单-设置-遮罩叠加 配置工作路径后重试</span></div>';
       } else {
-        panel.innerHTML = '<div class="center-empty">' + icon('layers', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">请在左侧选择一个遮罩叠加项目</span></div>';
+        panel.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('layers', 24, 'center-empty__icon') + '<span class="center-empty__text">请在左侧选择一个遮罩叠加项目</span></div>';
       }
       return;
     }
     var p = maskState.project;
-    var html = '<div class="mask-config">';
+    var html = '<div class="mask-config" data-region="mask-config">';
     html += '<div class="mask-config__cols">';
     // ── 左栏：遮罩主题（标题固定，列表独立滚动） ──
     if (maskNeedMask()) {
-      html += '<div class="mask-config__col mask-config__col--mask"><div class="mask-config__section-title"><span class="mask-config__title">遮罩</span>' +
-        '<button type="button" class="mask-config__addbtn" id="maskAddThemeFile" title="添加单个遮罩文件（.mov）">' + icon('plus', 12) + '添加文件</button>' +
-        '<button type="button" class="mask-config__addbtn" id="maskAddThemeDir" title="添加遮罩文件夹（其中 .mov 递归扫描）">' + icon('plus', 12) + '添加文件夹</button></div><div class="mask-config__list">';
+      html += '<div class="mask-config__col mask-config__col--mask"><div class="mask-config__section-title vl-title"><span class="mask-config__title vl-title">遮罩</span>' +
+        '<button type="button" class="mask-config__addbtn vl-btn" id="maskAddThemeFile" title="添加单个遮罩文件（.mov）">' + icon('plus', 12) + '添加文件</button>' +
+        '<button type="button" class="mask-config__addbtn vl-btn" id="maskAddThemeDir" title="添加遮罩文件夹（其中 .mov 递归扫描）">' + icon('plus', 12) + '添加文件夹</button></div><div class="mask-config__list">';
       if (!maskState.themes.length) {
-        html += '<div class="mask-config__hint mask-config__hint--center">项目下没有遮罩文件夹，请放入含 mov 的主题文件夹后刷新</div>';
+        html += '<div class="mask-config__hint vl-hint mask-config__hint--center">项目下没有遮罩文件夹，请放入含 mov 的主题文件夹后刷新</div>';
       } else {
         html += '<div id="maskAllGroups"><div class="mask-files__loading mask-files__loading--bar">正在扫描遮罩…</div></div>';
       }
       html += '</div></div>';
     }
     // ── 右栏：原片选择（标题固定，列表独立滚动） ──
-    html += '<div class="mask-config__col mask-config__col--raw"><div class="mask-config__section-title"><span class="mask-config__title">原片</span>' +
-      '<button type="button" class="mask-config__addbtn" id="maskAddRawFile" title="添加单个原片文件（mp4 等视频）">' + icon('plus', 12) + '添加文件</button>' +
-      '<button type="button" class="mask-config__addbtn" id="maskAddRawDir" title="添加原片文件夹（其中视频递归扫描）">' + icon('plus', 12) + '添加文件夹</button></div><div class="mask-config__list">';
+    html += '<div class="mask-config__col mask-config__col--raw" data-region="mask-config-col" data-kind="raw"><div class="mask-config__section-title vl-title"><span class="mask-config__title vl-title">原片</span>' +
+      '<button type="button" class="mask-config__addbtn vl-btn" id="maskAddRawFile" title="添加单个原片文件（mp4 等视频）">' + icon('plus', 12) + '添加文件</button>' +
+      '<button type="button" class="mask-config__addbtn vl-btn" id="maskAddRawDir" title="添加原片文件夹（其中视频递归扫描）">' + icon('plus', 12) + '添加文件夹</button></div><div class="mask-config__list">';
     if (!maskState.rawDirs.length) {
-      html += '<div class="mask-config__hint mask-config__hint--center">尚未选择原片文件夹</div>';
+      html += '<div class="mask-config__hint vl-hint mask-config__hint--center">尚未选择原片文件夹</div>';
     } else {
       maskState.rawDirs.forEach(function (rd, i) {
         if (rd.files && rd.files.length === 0) return; // 已扫描且 0 素材：该原片文件夹不显示
-        html += '<div class="mask-folder-row" data-rawfold="' + i + '" title="点击展开/收起文件列表">' +
+        html += '<div class="mask-folder-row" data-region="mask-folder" data-rawfold="' + i + '" title="点击展开/收起文件列表">' +
           '<label class="mask-folder-row__check" title="全选/取消该文件夹全部素材"><input type="checkbox" data-rawall="' + i + '"><span class="mask-folder-row__box"></span></label>' +
           '<span class="mask-folder-row__name" title="' + escapeHtml(rd.path) + '">' + escapeHtml(rd.name) + '</span>' +
-          '<span class="mask-folder-row__count" id="maskRawCount_' + i + '"></span>' +
-          '<button type="button" class="mask-folder-row__del" data-rawdel="' + i + '" title="移除该文件夹">' + icon('x', 13) + '</button>' +
+          '<span class="mask-folder-row__count vl-count" id="maskRawCount_' + i + '"></span>' +
+          '<button type="button" class="mask-folder-row__del vl-btn vl-btn--icon" data-rawdel="' + i + '" title="移除该文件夹">' + icon('x', 13) + '</button>' +
           '<span class="mask-folder-row__arrow"></span></div>';
         html += '<div class="mask-files" id="maskRawFiles_' + i + '" data-rawfiles="' + i + '"' + ((maskState.rawSel[rd.path] || []).length ? '' : ' style="display:none"') + '><div class="mask-files__loading">正在扫描…</div></div>';
       });
@@ -4780,7 +4856,7 @@
         if (!box) return;
         var open = box.style.display === 'none';
         box.style.display = open ? '' : 'none';
-        row.classList.toggle('mask-folder-row--open', open);
+        row.classList.toggle('mask-folder-row--open', open); row.toggleAttribute('data-open', open);
       });
     });
     // 原片文件夹移除
@@ -4856,7 +4932,7 @@
           var gall = gany && inGroup.length === g.files.length;
           var gid = i + '_' + gi;
           html += '<div class="mask-raw-group' + (gany ? ' mask-raw-group--open' : '') + '">' +
-            '<div class="mask-raw-group__head" data-rawgrp="' + gid + '" title="点击展开/收起该组">' +
+            '<div class="mask-raw-group__head vl-title" data-rawgrp="' + gid + '" title="点击展开/收起该组">' +
             '<label class="mask-raw-group__check" title="全选/取消该组素材"><input type="checkbox" data-rawgrpall="' + gid + '"' + (gall ? ' checked' : '') + '><span class="mask-raw-group__box"></span></label>' +
             '<span class="mask-raw-group__name">' + escapeHtml(gname) + '</span>' +
             '<span class="mask-raw-group__meta">' + g.files.length + ' 个 · ' + maskFmtDur(g.dur) + (g.dir ? ' · ' + escapeHtml(g.dir) : '') + '</span>' +
@@ -4866,10 +4942,10 @@
             // 单文件项（用户直接添加的视频）：路径即文件本身，不能再往下拼文件名
             var full = rd.single ? rd.path : maskFullPath(rd.path, f.sub, f.name);
             var sel = selNames.indexOf(f.rel) >= 0;
-            html += '<label class="mask-file-item" data-full="' + escapeHtml(full) + '"><input type="checkbox" data-vid="' + escapeHtml(f.rel) + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
+            html += '<label class="mask-file-item" data-region="mask-file" data-full="' + escapeHtml(full) + '"><input type="checkbox" data-vid="' + escapeHtml(f.rel) + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
               '<span class="mask-file-item__box"></span>' +
               '<span class="mask-file-item__name" title="' + escapeHtml(full) + '">' + (f.sub ? escapeHtml(f.sub) + '/' : '') + escapeHtml(f.name) + '</span>' +
-              '<span class="mask-file-item__dur">' + maskFmtDur(f.dur) + '</span></label>';
+              '<span class="mask-file-item__dur" data-region="mask-file-dur">' + maskFmtDur(f.dur) + '</span></label>';
           });
           html += '</div></div>';
         });
@@ -4880,10 +4956,10 @@
           var full = rd.single ? rd.path : maskFullPath(rd.path, f.sub, f.name);
           var selNames = maskState.rawSel[rd.path] || [];
           var sel = selNames.indexOf(f.rel) >= 0;
-          html += '<label class="mask-file-item" data-full="' + escapeHtml(full) + '"><input type="checkbox" data-vid="' + escapeHtml(f.rel) + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
+          html += '<label class="mask-file-item" data-region="mask-file" data-full="' + escapeHtml(full) + '"><input type="checkbox" data-vid="' + escapeHtml(f.rel) + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
             '<span class="mask-file-item__box"></span>' +
             '<span class="mask-file-item__name" title="' + escapeHtml(full) + '">' + (f.sub ? escapeHtml(f.sub) + '/' : '') + escapeHtml(f.name) + '</span>' +
-            '<span class="mask-file-item__dur">' + maskFmtDur(f.dur) + '</span></label>';
+            '<span class="mask-file-item__dur" data-region="mask-file-dur">' + maskFmtDur(f.dur) + '</span></label>';
         });
       }
       box.innerHTML = html;
@@ -4999,13 +5075,13 @@
       });
       // 文件加载完成：有勾选的文件夹保持展开箭头态；同时刷新底部提示、计数与时长禁用
       var rowEl = document.querySelector('[data-rawfold="' + i + '"]');
-      if (rowEl && (maskState.rawSel[rd.path] || []).length > 0) rowEl.classList.add('mask-folder-row--open');
+      if (rowEl && (maskState.rawSel[rd.path] || []).length > 0) rowEl.classList.add('mask-folder-row--open'); rowEl.setAttribute('data-open', '1');
       maskSyncDurDisabled();
       refreshMaskStartHint();
       var selEl2 = document.getElementById('maskSelTotal');
       if (selEl2) selEl2.textContent = maskSelTotalText();
     }).catch(function () {
-      if (box) box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">扫描失败</div>';
+      if (box) box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">扫描失败</div>';
     });
   }
   // 主题完整路径（sub 含子文件夹，用 '/' 分隔）
@@ -5035,7 +5111,7 @@
           files.push({ full: t.single ? t.path : maskFullPath(t.path, f.sub, f.name), name: f.name, sub: f.sub || '', dur: f.dur || 0 });
         });
       });
-      if (!files.length) { box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">无遮罩文件</div>'; return; }
+      if (!files.length) { box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">无遮罩文件</div>'; return; }
       // 遮罩时长映射：{ 完整路径: 时长秒 } 供开始前两两时长强校验使用（界面勾选只存路径）
       var durMap = {};
       files.forEach(function (f) { if (f.dur > 0) durMap[f.full] = f.dur; });
@@ -5065,7 +5141,7 @@
       });
       var azOrder = AZ_KEYS.concat('#');
       Object.keys(letterMap).sort(function (a, b) { return azOrder.indexOf(a) - azOrder.indexOf(b); }).forEach(function (L) {
-        html += '<div class="mask-letter-head"><span class="mask-letter-head__label">' + escapeHtml(L) + '</span><span class="mask-letter-head__line"></span></div>';
+        html += '<div class="mask-letter-head vl-title" data-region="mask-letter-head"><span class="mask-letter-head__label" data-region="mask-letter-label">' + escapeHtml(L) + '</span><span class="mask-letter-head__line" data-region="mask-letter-line"></span></div>';
         letterMap[L].forEach(function (g) {
           var allSel = g.files.every(function (f) { return maskState.maskSel[f.full] === true; });
           var anySel = g.files.some(function (f) { return maskState.maskSel[f.full] === true; });
@@ -5078,25 +5154,25 @@
             var f0 = g.files[0];
             var s0 = maskState.maskSel[f0.full] === true;
             html += '<div class="mask-group mask-group--single">' +
-              '<div class="mask-group-head mask-group-head--single" data-full="' + escapeHtml(f0.full) + '">' +
+              '<div class="mask-group-head vl-title mask-group-head--single" data-region="mask-group-head" data-full="' + escapeHtml(f0.full) + '">' +
               '<label class="mask-group-head__check"><input type="checkbox" data-grpall="' + gi + '" data-dur="' + (f0.dur || 0) + '"' + (s0 ? ' checked' : '') + '><span class="mask-group-head__box"></span></label>' +
               '<span class="mask-group-head__name" title="' + escapeHtml(f0.full) + '">' + escapeHtml(maskDisplayName(g.prefix)) + '</span>' +
-              '<span class="mask-group-head__meta">' + maskFmtDur(f0.dur) + '</span></div></div>';
+              '<span class="mask-group-head__meta" data-region="mask-group-meta">' + maskFmtDur(f0.dur) + '</span></div></div>';
           } else {
             var gHeadTip = g.files[0].full + (g.files.length > 1 ? '\n（共 ' + g.files.length + ' 个文件）' : '');
             html += '<div class="mask-group">' +
-              '<div class="mask-group-head' + (anySel ? ' mask-group-head--open' : '') + '" data-full="' + escapeHtml(g.files[0].full) + '">' +
+              '<div class="mask-group-head vl-title' + (anySel ? ' mask-group-head--open' : '') + '" data-region="mask-group-head"' + (anySel ? ' data-state="open"' : '') + ' data-full="' + escapeHtml(g.files[0].full) + '">' +
               '<label class="mask-group-head__check"><input type="checkbox" data-grpall="' + gi + '"' + (allSel ? ' checked' : '') + '><span class="mask-group-head__box"></span></label>' +
               '<span class="mask-group-head__name" title="' + escapeHtml(gHeadTip) + '">' + escapeHtml(maskDisplayName(g.prefix)) + '</span>' +
-              '<span class="mask-group-head__meta">' + g.files.length + ' 个' + '</span>' +
+              '<span class="mask-group-head__meta" data-region="mask-group-meta">' + g.files.length + ' 个' + '</span>' +
               '<span class="mask-group-head__arrow"></span></div>' +
               '<div class="mask-group-files"' + (anySel ? '' : ' style="display:none"') + '>';
             g.files.forEach(function (f, fi) {
               var sel = maskState.maskSel[f.full] === true;
-              html += '<label class="mask-group-file" data-full="' + escapeHtml(f.full) + '"><input type="checkbox" data-grpfile="' + gi + '_' + fi + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
+              html += '<label class="mask-group-file" data-region="mask-group-file" data-full="' + escapeHtml(f.full) + '"><input type="checkbox" data-grpfile="' + gi + '_' + fi + '" data-dur="' + (f.dur || 0) + '"' + (sel ? ' checked' : '') + '>' +
                 '<span class="mask-group-file__box"></span>' +
                 '<span class="mask-group-file__name" title="' + escapeHtml(f.full) + '">' + (f.sub ? escapeHtml(maskDisplayName(f.sub)) + '/' : '') + escapeHtml(maskDisplayName(f.name)) + '</span>' +
-                '<span class="mask-group-file__meta">' + maskFmtDur(f.dur) + '</span></label>';
+                '<span class="mask-group-file__meta" data-region="mask-group-file-meta">' + maskFmtDur(f.dur) + '</span></label>';
             });
             html += '</div></div>';
           }
@@ -5196,7 +5272,7 @@
           hd.classList.toggle('mask-group-head--open', filesBox.style.display !== 'none');
         });
       });
-    }).catch(function () { box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">扫描失败</div>'; });
+    }).catch(function () { box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">扫描失败</div>'; });
   }
   // 日志视图：加载遮罩叠加日志并渲染到中间区（搜索过滤 / 删除 / 迁移 / 素材删除 / 二次产物）
   function buildMaskLogView() {
@@ -5204,7 +5280,7 @@
     var box = $('centerBottom');
     if (!box) return;
     if (!maskState.project) {
-      box.innerHTML = '<div class="center-empty">' + icon('layers', 24, 'center-empty__icon') + '<span style="font-size:var(--body-sm-font-size)">请在左侧选择一个遮罩叠加项目</span></div>';
+      box.innerHTML = '<div class="center-empty" data-region="center-empty">' + icon('layers', 24, 'center-empty__icon') + '<span class="center-empty__text">请在左侧选择一个遮罩叠加项目</span></div>';
       return;
     }
     var q = (maskState.search || '').toLowerCase();
@@ -5219,7 +5295,7 @@
       if (maskState._logRenderSig === sig) return;
       maskState._logRenderSig = sig;
       if (!allLogs.length) {
-        box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">暂无遮罩日志（任务完成后生成）</div>';
+        box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">暂无遮罩日志（任务完成后生成）</div>';
         return;
       }
       // 过滤到当前选中的日期分支；分支失效则回退最新
@@ -5241,8 +5317,8 @@
             '<div class="log-entry__header">' +
             '<span class="log-entry__arrow">' + icon('chevron-right', 14) + '</span>' + icon('video', 14) +
             '<span class="log-entry__video-name" title="' + escapeHtml(e.outPath || e.video) + '">' + escapeHtml(e.video || '（未命名成片）') + '</span>' +
-            '<span class="log-entry__clip-count">' + clips.length + ' 素材</span>' +
-            '<button type="button" class="mask-log-entry__del" data-delone="' + escapeHtml(e.video) + '" title="删除该成片">' + icon('trash-2', 14) + '</button></div>';
+            '<span class="log-entry__clip-count vl-count">' + clips.length + ' 素材</span>' +
+            '<button type="button" class="mask-log-entry__del vl-btn vl-btn--icon" data-delone="' + escapeHtml(e.video) + '" title="删除该成片">' + icon('trash-2', 14) + '</button></div>';
           html += '<div class="log-entry__clips" style="display:none">';
           clips.forEach(function (c) {
             html += '<div class="log-entry__clip" data-clip="' + escapeHtml(c) + '" title="删除所有使用该素材的成片：' + escapeHtml(baseNameNoExt(c)) + '">' + icon('layers', 12) + '<span class="log-entry__clip-path" title="' + escapeHtml(c) + '">' + escapeHtml(baseNameNoExt(c)) + '</span></div>';
@@ -5251,7 +5327,7 @@
         });
       });
       if (!showed) {
-        box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">' + (q ? '未找到匹配日志' : '暂无遮罩日志（任务完成后生成）') + '</div>';
+        box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">' + (q ? '未找到匹配日志' : '暂无遮罩日志（任务完成后生成）') + '</div>';
         return;
       }
       box.innerHTML = '<div class="log-list">' + html + '</div>';
@@ -5355,7 +5431,7 @@
           return;
         }
       };
-    }).catch(function () { box.innerHTML = '<div class="mask-config__hint mask-config__hint--center">加载日志失败</div>'; });
+    }).catch(function () { box.innerHTML = '<div class="mask-config__hint vl-hint mask-config__hint--center">加载日志失败</div>'; });
   }
   // 遮罩日志顶部日期分支：每个日志文件一个按钮，标签 MMDD-遮罩短名；
   // 同 日期+短名 多次生成时按时间旧=1 新=2 递增序号，当日单次无序号
@@ -5396,7 +5472,7 @@
     if (!c) return;
     var branches = maskLogBranchList(allLogs);
     if (!(allLogs || []).length) {
-      c.innerHTML = '<span class="date-branch-btn">无日志</span>';
+      c.innerHTML = '<span class="date-branch-btn vl-btn vl-btn--sm">无日志</span>';
       maskState.maskLogBranch = '';
       maskState._branchSetSig = '';
       return;
@@ -5412,7 +5488,7 @@
     var html = '';
     branches.forEach(function (b) {
       var active = b.path === maskState.maskLogBranch;
-      html += '<button class="date-branch-btn' + (active ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-masklog="' + escapeHtml(b.path) + '" title="' + escapeHtml(b.path) + '">' + escapeHtml(b.label) + '</button>';
+      html += '<button class="date-branch-btn vl-btn vl-btn--sm' + (active ? ' date-branch-btn--active' : '') + (silent ? ' date-branch-btn--static' : '') + '" data-region="date-branch"' + (active ? ' data-active="1"' : '') + (silent ? ' data-static="1"' : '') + ' data-masklog="' + escapeHtml(b.path) + '" title="' + escapeHtml(b.path) + '">' + escapeHtml(b.label) + '</button>';
     });
     c.innerHTML = html;
   }
@@ -5588,10 +5664,10 @@
     var html = '<div class="config-bar__left">' +
       '<label class="config-bottombar__label">输出文件夹</label>' +
       '<input type="text" class="config-bottombar__input mask-bar__outdir" id="maskOutDir" value="' + escapeHtml(maskState.outputDir || '') + '" placeholder="' + escapeHtml(outPlaceholder) + '" spellcheck="false">' +
-      '<button type="button" class="mask-bar__pick" id="maskPickOutDir" title="选择成片输出文件夹">' + icon('folder', 14) + '</button>' +
+      '<button type="button" class="mask-bar__pick vl-btn vl-btn--icon" id="maskPickOutDir" title="选择成片输出文件夹">' + icon('folder', 14) + '</button>' +
       '</div>';
     html += '<div class="config-bar__right">' +
-      '<span class="config-bottombar__warn mask-bar__hint" id="maskStartHint" style="display:none"></span>' +
+      '<span class="config-bottombar__warn mask-bar__hint vl-hint" id="maskStartHint" style="display:none"></span>' +
       '<span class="mask-config__seltotal" id="maskSelTotal">' + maskSelTotalText() + '</span>' +
       '<label class="config-bottombar__label">后缀</label>' +
       '<input type="text" class="config-bottombar__input mask-bar__suffix" id="maskSuffixInput" value="' + escapeHtml(maskState.suffix || '') + '" placeholder="" spellcheck="false" maxlength="20">' +
@@ -5600,7 +5676,7 @@
       '<option value="1"' + (maskState.mode === 1 ? ' selected' : '') + '>遮罩+水印</option>' +
       '<option value="2"' + (maskState.mode === 2 ? ' selected' : '') + '>仅水印</option>' +
       '<option value="3"' + (maskState.mode === 3 ? ' selected' : '') + '>仅遮罩</option></select>' +
-      '<button type="button" class="config-btn config-btn--run" id="btnMaskStart">' + icon('play', 14) + '开始制作</button></div>';
+      '<button type="button" class="config-btn vl-btn vl-btn--lift config-btn--run" id="btnMaskStart">' + icon('play', 14) + '开始制作</button></div>';
     bar.innerHTML = html;
     $('maskModeSel').addEventListener('change', function () {
       maskState.mode = parseInt(this.value, 10) || 1;
@@ -5819,6 +5895,8 @@
     if (maskState.view === 'log') buildMaskLogView();
   }
 
+
+  // ── 第 13 节：启动入口 ───────────────────────────────────────────────────
   var booted = false;
   function boot() { if (booted) return; booted = true; init(); }
   window.addEventListener('pywebviewready', boot);

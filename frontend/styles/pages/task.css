@@ -1,0 +1,363 @@
+@layer reset, tokens, base, layout, components, pages, skins, utilities;
+@layer pages {
+* { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; overflow: hidden; padding-top: 34px; }
+    .task-header {
+      display: flex; align-items: center; gap: 10px;
+      padding: var(--vl-static-spacer-8) 12px; flex-shrink: 0;
+      border-bottom: 1px solid var(--vl-alias-border-neutral-l1);
+      background: var(--vl-alias-bg-base-secondary);
+    }
+    .task-header__title { font-size: var(--vl-type-body-base-size); font-weight: var(--vl-font-font-weight-strong); color: var(--vl-alias-text-default); }
+    .task-list { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+    .task-empty { color: var(--vl-alias-text-tertiary); font-size: var(--vl-type-body-sm-size); text-align: center; margin-top: 40px; }
+    /* 顶部模式切换：正在运行 / 已完成 / 已停止 */
+    .task-main { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0; }
+    .task-tabs { display: flex; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--vl-alias-border-neutral-l1); background: var(--vl-alias-bg-base-secondary); flex-shrink: 0; }
+    /* 差异：任务页 tab 平分整栏宽度；外观与全部交互状态由基线 .vl-tab 提供 */
+    .task-tab { flex: 1; }
+    .task-tab__icon { display: inline-flex; }
+    .task-tab__count {
+      min-width: 18px; height: 18px; padding: 0 5px; line-height: 18px; border-radius: 9px;
+      text-align: center; font-size: var(--vl-font-size-10); font-variant-numeric: tabular-nums;
+      background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-text-secondary);
+    }
+    /* 补齐交互状态（基于原样式改造） */
+    .task-tab--alert:active {
+  --vl-tab-bg-active: var(--vl-alias-status-error-surface-l2, var(--vl-alias-status-error-surface-l1));
+}
+    .task-tab[aria-selected="true"] .task-tab__count { background: color-mix(in srgb, var(--vl-alias-text-onaccent) 24%, transparent); color: var(--vl-alias-text-onaccent); }
+    /* 「已停止」告警态：通过 --vl-tab-* 变量控制颜色，新增报错任务时浅红底提醒 */
+.task-tab--alert {
+  --vl-tab-bg: var(--vl-alias-status-error-surface-l1);
+  --vl-tab-border: var(--vl-alias-status-error-default);
+  --vl-tab-color: var(--vl-alias-status-error-default);
+  --vl-tab-bg-hover: var(--vl-alias-status-error-surface-l1);
+  --vl-tab-color-hover: var(--vl-alias-status-error-default);
+  --vl-tab-bg-active: var(--vl-alias-status-error-surface-l2, var(--vl-alias-status-error-surface-l1));
+  /* 选中态 */
+  --vl-tab-bg-on: var(--vl-alias-status-error-surface-l1);
+  --vl-tab-border-on: var(--vl-alias-status-error-default);
+  --vl-tab-color-on: var(--vl-alias-status-error-default);
+  --vl-tab-bg-on-hover: var(--vl-alias-status-error-surface-l1);
+  --vl-tab-border-on-hover: var(--vl-alias-status-error-default);
+  --vl-tab-color-on-hover: var(--vl-alias-status-error-default);
+  --vl-tab-bg-on-active: var(--vl-alias-status-error-surface-l2, var(--vl-alias-status-error-surface-l1));
+}
+    .task-tab--alert .task-tab__count { background: var(--vl-alias-status-error-default); color: var(--vl-alias-text-onaccent); }
+    .task-tab--alert:hover {
+  --vl-tab-bg-hover: var(--vl-alias-status-error-surface-l1);
+  --vl-tab-color-hover: var(--vl-alias-status-error-default);
+}
+    /* 右下角悬浮按钮：正在运行=「全部继续（左）/全部暂停（右）」；已完成/已停止=清除列表；不带品牌色，用背景色 */
+    /* 圆形悬浮操作按钮：形态与矩形按钮差异过大，不套用 vl-btn，
+       但**状态色与反馈一律走变量** → 皮肤将来写
+       html[data-skin="..."] .task-fab--danger { --vl-fab-bg: ... } 即可覆盖，不必碰整条规则。
+       变量：常态底/字/边 + 悬浮底/字/边 + 悬浮滤镜/位移 + 按下滤镜/位移 + 聚焦环 + 禁用透明度。 */
+    .task-fab {
+      --vl-fab-bg: var(--vl-alias-bg-base-default);
+      --vl-fab-color: var(--vl-alias-text-secondary);
+      --vl-fab-border-color: var(--vl-alias-border-neutral-l2);
+      /* ⚠ 悬浮/按下都用**明确色阶**，不用 bg-overlay-l1：
+         叠加色在浅色皮肤下是「加深」、深色皮肤下是「提亮」→ 方向随皮肤翻转，
+         而同族的实色按钮方向固定（悬浮变亮、按下变暗），两者会打架。 */
+      --vl-fab-bg-hover: var(--vl-alias-bg-base-secondary);
+      --vl-fab-bg-active: var(--vl-alias-bg-base-tertiary);
+      --vl-fab-color-hover: var(--vl-alias-text-default);
+      --vl-fab-border-hover: var(--vl-alias-border-neutral-l3);
+      --vl-fab-filter-hover: none;
+      --vl-fab-filter-active: none;
+      --vl-fab-lift-hover: -2px;
+      --vl-fab-lift-active: 0;
+      --vl-fab-focus-ring: 2px solid var(--vl-alias-accent-blue);
+      --vl-fab-opacity-disabled: .5;
+      position: absolute; right: 16px; bottom: 16px; z-index: 6;
+      width: 44px; height: 44px; border-radius: 50%;
+      border: 1px solid var(--vl-fab-border-color);
+      background: var(--vl-fab-bg);
+      color: var(--vl-fab-color);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; box-shadow: 0 6px 18px color-mix(in srgb, var(--vl-alias-text-default) 14%, transparent);
+      transition: transform .15s ease, background .15s ease, color .15s ease, border-color .15s ease, filter .15s ease;
+    }
+    .task-fab:hover {
+      transform: translateY(var(--vl-fab-lift-hover));
+      background: var(--vl-fab-bg-hover);
+      color: var(--vl-fab-color-hover);
+      border-color: var(--vl-fab-border-hover);
+      filter: var(--vl-fab-filter-hover);
+    }
+    /* 三个悬浮按钮按功能实色底 + 白色图标（全部续绿 / 全部暂停橙 / 清除红）。
+       ⚠ 悬浮与按下一律「换背景色」，**不再用 filter: brightness()**：
+          滤镜作用于整个元素（图标、文字、边框一起变暗）→ 按下时观感是「失色发暗」，
+          而主窗口那三个实色按钮是换背景色（图标文字不变）→ 同类按钮两种观感。
+          ⚠ 方向约定与基线一致：悬浮用 *-hover（变亮）、按下用 *-active（变暗）。 */
+    .task-fab--success, .task-fab--warning, .task-fab--danger {
+      --vl-fab-filter-hover: none;
+      --vl-fab-filter-active: none;
+    }
+    .task-fab--success {
+      --vl-fab-bg: var(--vl-alias-status-success-default);
+      --vl-fab-color: var(--vl-alias-text-onaccent);
+      --vl-fab-border-color: var(--vl-alias-status-success-default);
+      /* 悬浮 / 按下时文字与图标保持原色（只换背景），否则图标会跟着 color 变色 */
+      --vl-fab-color-hover: var(--vl-fab-color);
+      --vl-fab-bg-hover: var(--vl-alias-status-success-hover);
+      --vl-fab-bg-active: var(--vl-alias-status-success-active);
+      --vl-fab-border-hover: var(--vl-alias-status-success-hover);
+    }
+    .task-fab--warning {
+      --vl-fab-bg: var(--vl-alias-status-warning-default);
+      --vl-fab-color: var(--vl-alias-text-onaccent);
+      --vl-fab-border-color: var(--vl-alias-status-warning-default);
+      /* 悬浮 / 按下时文字与图标保持原色（只换背景），否则图标会跟着 color 变色 */
+      --vl-fab-color-hover: var(--vl-fab-color);
+      --vl-fab-bg-hover: var(--vl-alias-status-warning-hover);
+      --vl-fab-bg-active: var(--vl-alias-status-warning-active);
+      --vl-fab-border-hover: var(--vl-alias-status-warning-hover);
+    }
+    .task-fab--danger {
+      --vl-fab-bg: var(--vl-alias-status-error-default);
+      --vl-fab-color: var(--vl-alias-text-onaccent);
+      --vl-fab-border-color: var(--vl-alias-status-error-default);
+      /* 悬浮 / 按下时文字与图标保持原色（只换背景），否则图标会跟着 color 变色 */
+      --vl-fab-color-hover: var(--vl-fab-color);
+      --vl-fab-bg-hover: var(--vl-alias-status-error-hover);
+      --vl-fab-bg-active: var(--vl-alias-status-error-active);
+      --vl-fab-border-hover: var(--vl-alias-status-error-hover);
+    }
+    .task-fab-actions {
+      position: absolute; right: 16px; bottom: 16px; z-index: 6;
+      display: inline-flex; gap: 10px;
+    }
+    /* 补齐交互状态（基于原样式改造：保留圆形/尺寸/阴影，只补反馈）
+       ⚠ 按下改为「换背景色」而非滤镜：滤镜会把图标与文字一起压暗（观感是失色），
+          而主窗口那三个实色按钮只换背景、图标文字不变 → 同族观感要一致。 */
+    .task-fab:active {
+      background: var(--vl-fab-bg-active);
+      filter: var(--vl-fab-filter-active);
+      transform: translateY(var(--vl-fab-lift-active));
+    }
+    .task-fab:focus-visible { outline: var(--vl-fab-focus-ring); outline-offset: 1px; }
+    .task-fab:disabled, .task-fab[aria-disabled="true"] {
+      /* ⚠ 用**变量重置**而不是提高选择器特异性：`:active`（含语义类，0,3,0）比
+         `:disabled`（0,2,0）特异性高，若禁用时仍命中 active 规则，滤镜与位移会残留。
+         重置变量后，无论哪个状态规则命中，禁用态的呈现都一致。 */
+      --vl-fab-filter-hover: none;
+      --vl-fab-filter-active: none;
+      --vl-fab-lift-hover: 0;
+      --vl-fab-lift-active: 0;
+      opacity: var(--vl-fab-opacity-disabled);
+      cursor: not-allowed;
+    }
+    /* 三个实色悬浮按钮：悬浮换 *-hover 档（变亮）、按下换 *-active 档（变暗），
+       与主窗口那三个彩色按钮、以及基线 vl-btn 的方向完全一致。 */
+    /* 实色变体的按下滤镜也走变量（基线 .task-fab:active 统一消费），
+       这样禁用态重置变量时才能一并生效。 */
+    .task-fab-actions .task-fab { position: static; width: 42px; height: 42px; }
+    .task-card { border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: 6px; background: var(--vl-alias-bg-base-secondary); overflow: hidden; flex-shrink: 0; }
+    /* 已完成列表按完成日期分组：左侧 yy.mm.dd + 延伸线 + 共 N 个视频；点击整行展开/折叠 */
+    .task-day-group {
+      display: flex; align-items: center; gap: 8px;
+      padding: var(--vl-static-spacer-5) var(--vl-static-spacer-4) var(--vl-static-spacer-2);
+      cursor: pointer;
+      user-select: none;
+      border-radius: var(--vl-static-radius-6);
+    }
+    .task-day-group:hover { background: var(--vl-alias-bg-overlay-l1); }
+    .task-day-group__label {
+      flex-shrink: 0; font-size: var(--vl-font-size-11); line-height: 14px;
+      font-weight: var(--vl-font-font-weight-medium);
+      color: var(--vl-alias-text-tertiary);
+    }
+    .task-day-group__line {
+      flex: 1; height: 1px; background: var(--vl-alias-border-neutral-l1);
+    }
+    .task-day-group__count {
+      flex-shrink: 0; font-size: var(--vl-font-size-11); line-height: 14px;
+      color: var(--vl-alias-text-tertiary);
+      white-space: nowrap;
+    }
+    /* 展开/折叠箭头指示（伪元素，无底色圆形区） */
+    .task-day-group::after {
+      content: ''; display: inline-flex;
+      width: 14px; height: 14px; flex-shrink: 0;
+      -webkit-mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 6l3 3 3-3' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      mask-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5 6l3 3 3-3' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      -webkit-mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain;
+      mask-repeat: no-repeat; mask-position: center; mask-size: contain;
+      background: var(--vl-alias-text-tertiary);
+      transition: transform 0.15s ease;
+    }
+    .task-day-group[data-state="collapsed"]::after { transform: rotate(-90deg); }
+    .task-card__header { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; user-select: none; }
+    .task-card__status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
+    /* 状态徽章：运行中=绿（高亮行），排队=序号徽章蓝，暂停=橙，已完成=主题色，停止/失败=红 */
+    .task-card--running .task-card__status-dot { background: var(--vl-alias-status-success-default); }
+    .task-card--queued .task-card__status-dot { background: var(--vl-alias-status-primary-default); }
+    .task-card--paused .task-card__status-dot { background: var(--vl-alias-status-warning-default); }
+    .task-card--waiting .task-card__status-dot { background: var(--vl-alias-status-warning-default); }
+    .task-card--done .task-card__status-dot { background: var(--vl-alias-brand-500); }
+    .task-card--error .task-card__status-dot { background: var(--vl-alias-status-error-default); }
+    .task-card--stopped .task-card__status-dot { background: var(--vl-alias-status-error-default); }
+    .task-card--interrupted .task-card__status-dot { background: var(--vl-alias-status-error-default); }
+    /* 运行中任务：浅主题色底 + 与下方任务的分隔横线 */
+    .task-card--running {
+      background: color-mix(in srgb, var(--vl-alias-brand-500) 8%, var(--vl-alias-bg-base-secondary));
+      border-color: color-mix(in srgb, var(--vl-alias-brand-500) 45%, var(--vl-alias-border-neutral-l1));
+      border-bottom: 2px solid var(--vl-alias-border-neutral-l2);
+    }
+    /* 排队：状态圆点放大为序号徽章；暂停：橙色实心圆点 */
+    .task-card__status-dot.task-card__queue {
+      min-width: 16px; height: 16px; padding: 0 4px; line-height: 16px; border-radius: 8px;
+      font-size: var(--vl-font-size-10); font-variant-numeric: tabular-nums;
+      background: var(--vl-alias-brand-500); color: var(--vl-alias-text-onaccent);
+    }
+    .task-card__status-dot.task-card__queue--paused { background: transparent; width: 8px; height: 8px; }
+    .task-card__status-dot .task-card__pause-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vl-alias-status-warning-default); }
+    /* 左侧排序把手：仅排队中的任务可拖拽换序，运行中/已结束灰显 */
+    .task-card__handle {
+      flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 20px; border-radius: 4px;
+      color: var(--vl-alias-text-tertiary); cursor: grab;
+    }
+    .task-card__handle:hover { background: var(--vl-alias-bg-overlay-l1); color: var(--vl-alias-text-default); }
+    .task-card__handle--disabled { color: var(--vl-alias-text-disabled); cursor: default; }
+    .task-card__handle--disabled:hover { background: transparent; color: var(--vl-alias-text-disabled); }
+    .task-card--dragging { position: relative; z-index: 10; }
+    /* 排队位置徽章：排队显示序号，暂停用与暂停颜色一致的圆点代替序号 */
+    .task-card__queue {
+      flex-shrink: 0; min-width: 16px; height: 16px; padding: 0 4px; line-height: 16px; border-radius: 8px;
+      text-align: center; font-size: var(--vl-font-size-10); font-variant-numeric: tabular-nums;
+      background: var(--vl-alias-brand-500); color: var(--vl-alias-text-onaccent);
+    }
+    .task-card__queue--paused { background: transparent; }
+    .task-card__queue--paused .task-card__pause-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--vl-alias-status-warning-default); opacity: .6; vertical-align: middle;
+    }
+    .task-card__failreason {
+      flex-shrink: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: var(--vl-type-body-xs-size); font-weight: var(--vl-font-font-weight-strong);
+      color: var(--vl-alias-status-error-default);
+    }
+    .task-card__status-text { font-size: var(--vl-type-body-xs-size); color: var(--vl-alias-text-tertiary); flex-shrink: 0; }
+    .task-card__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--vl-type-body-sm-size); color: var(--vl-alias-text-default); }
+    /* 成片已不在磁盘：置灰 + 删除线提示，任务行本身保留（明暗主题均适用） */
+    .task-card__title--missing { color: var(--vl-alias-text-tertiary); opacity: 0.65; text-decoration: line-through; }
+    /* 成片已删除：状态文字（原「已完成」）由 status-text 换为警示色红色「已删除」 */
+    .task-card__status-text--deleted { color: var(--vl-alias-status-error-default); font-weight: var(--vl-font-font-weight-strong); }
+    .task-card__tag {
+      flex-shrink: 0; padding: 0 6px; height: 16px; line-height: 16px; border-radius: 8px;
+      font-size: var(--vl-font-size-10); background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-text-secondary);
+    }
+    /* 按任务模式区分徽章颜色（变量随皮肤，不写死） */
+    .task-card__tag--batch { background: var(--vl-alias-brand-500); color: var(--vl-alias-text-onaccent); }
+    .task-card__tag--replica { background: var(--vl-alias-status-success-default); color: var(--vl-alias-text-onaccent); }
+    .task-card__tag--mask { background: var(--vl-alias-accent-magenta); color: var(--vl-alias-text-onaccent); }
+    /* 视频处理（工具）：琥珀色 —— 与三模块区分；工具任务没有成片概念，删除时只移除列表项。
+       深色主题皮肤下会与模块主色撞色（女仆的品牌金 ≈ 琥珀、深色的品牌橙 ≈ 琥珀），
+       所以底色只声明为组件变量，由 skins/*.css 在 [data-region="task-tag"][data-kind="tool"] 上覆盖
+       —— 皮肤文件自包含，页面层不再出现 html[data-skin] 规则。 */
+    .task-card__tag--tool {
+      --vl-task-tag-tool-bg: var(--vl-alias-accent-amber);
+      background: var(--vl-task-tag-tool-bg);
+      color: var(--vl-alias-text-onaccent);
+    }
+    .task-card__lock { flex-shrink: 0; font-size: var(--vl-type-body-xs-size); }
+    .task-card__lock--waiting { color: var(--vl-alias-status-warning-default); }
+    .task-card__lock--locked { color: var(--vl-alias-status-primary-default); }
+    .task-card__lock--released { color: var(--vl-alias-status-success-default); }
+    .task-card__time { flex-shrink: 0; font-size: var(--vl-type-body-xs-size); color: var(--vl-alias-text-tertiary); }
+.task-card__pause, .task-card__stop, .task-card__rerun {
+  --vl-btn-h: 20px;
+  --vl-btn-px: 8px;
+  --vl-btn-gap: 4px;
+  --vl-btn-fs: var(--vl-type-body-xs-size);
+  --vl-btn-radius: var(--vl-static-radius-4);
+  flex-shrink: 0;
+}
+    .task-card__pause svg, .task-card__stop svg { flex-shrink: 0; }
+.task-card__pause {
+  --vl-btn-bg: transparent;
+  --vl-btn-color: var(--vl-alias-status-warning-default);
+  --vl-btn-border: var(--vl-alias-status-warning-default);
+  --vl-btn-bg-hover: var(--vl-alias-status-warning-surface-l1);
+  --vl-btn-bg-active: var(--vl-alias-status-warning-surface-l2);
+}
+    .task-card__pause--resume { border-color: var(--vl-alias-status-success-default); color: var(--vl-alias-status-success-default); }
+    .task-card__pause--resume:hover { background: var(--vl-alias-status-success-surface-l1); }
+.task-card__stop {
+  --vl-btn-bg: transparent;
+  --vl-btn-color: var(--vl-alias-status-error-default);
+  --vl-btn-border: var(--vl-alias-status-error-default);
+  --vl-btn-bg-hover: var(--vl-alias-status-error-surface-l1);
+  --vl-btn-bg-active: var(--vl-alias-status-error-surface-l2);
+}
+    /* 失败任务重新开始按钮：品牌主题色实底，与「保存为当日配置」按钮同一主题 */
+.task-card__rerun {
+  --vl-btn-bg: var(--vl-alias-brand-500);
+  --vl-btn-border: var(--vl-alias-brand-500);
+  --vl-btn-color: var(--vl-alias-text-onbrand);
+  --vl-btn-bg-hover: var(--vl-alias-brand-400);
+  --vl-btn-border-hover: var(--vl-alias-brand-400);
+  --vl-btn-bg-active: var(--vl-alias-brand-600);
+  --vl-btn-border-active: var(--vl-alias-brand-600);
+}
+    .task-card__rerun svg { flex-shrink: 0; }
+    /* 继续制作按钮：与重新开始同主题，但以描边呈现以区分「不删除已成功产物」 */
+    .task-card__continue {
+      flex-shrink: 0; height: 20px; padding: 0 8px; border-radius: 4px;
+      display: inline-flex; align-items: center; gap: 4px;
+      font-family: var(--vl-font-family-base); font-size: var(--vl-type-body-xs-size); cursor: pointer;
+      border: 1px solid var(--vl-alias-brand-500); background: transparent; color: var(--vl-alias-brand-500);
+    }
+    .task-card__continue:hover { background: var(--vl-alias-brand-500); color: var(--vl-alias-text-onbrand); }
+    .task-card__continue svg { flex-shrink: 0; }
+    /* 行级删除按钮：样式与配置模式排除字段删除按钮（.config-exclude-row__remove）完全一致 */
+.task-card__del {
+  --vl-btn-h: 20px;
+  --vl-btn-px: 0;
+  --vl-btn-py: 0;
+  --vl-btn-radius: 50%;
+  --vl-btn-border-width: 0;
+  --vl-btn-bg: transparent;
+  --vl-btn-color: var(--vl-alias-text-tertiary);
+  --vl-btn-bg-hover: var(--vl-alias-bg-overlay-l1);
+  --vl-btn-color-hover: var(--vl-alias-status-error-default);
+  --vl-btn-bg-active: var(--vl-alias-bg-overlay-l2);
+  width: 20px;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.1s ease;
+}
+    .task-card__del:hover { background: var(--vl-alias-status-error-surface-l1); color: var(--vl-alias-status-error-default); }
+    .task-card__del svg { flex-shrink: 0; }
+    .task-card__body { border-top: 1px solid var(--vl-alias-border-neutral-l1); }
+    .task-card__progress {
+      display: none; flex-direction: column; gap: 4px;
+      padding: var(--vl-static-spacer-0) var(--vl-static-spacer-10) 8px; margin-top: -2px;
+    }
+    .task-card__progress-text {
+      display: flex; justify-content: flex-start; align-items: center; gap: 8px;
+      font-size: var(--vl-type-body-sm-size); color: var(--vl-alias-text-default);
+      font-variant-numeric: tabular-nums; line-height: 1.4;
+    }
+    .task-card__progress-pct { flex-shrink: 0; min-width: 36px; text-align: right; color: var(--vl-alias-text-secondary); margin-left: auto; }
+    .task-card__progress-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .task-card__progress-elapsed { flex-shrink: 0; min-width: 92px; text-align: left; color: var(--vl-alias-text-tertiary); padding-left: 17px; padding-right: 12px; /* 固定起始空位右移；与右端百分比保持间隔 */ }
+    .task-card__progress-sub { margin: 2px 0 4px; font-size: var(--vl-font-size-12); line-height: 1.4; color: var(--vl-alias-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .task-card__progress-track { height: 6px; border-radius: 3px; background: var(--vl-alias-bg-overlay-l2); overflow: hidden; }
+    .task-card__progress-fill { height: 100%; width: 0; border-radius: 3px; background: var(--vl-alias-status-primary-default); transition: width .3s ease; }
+    .task-card__log {
+      max-height: 260px; overflow-y: auto; padding: 6px 10px;
+      font-family: var(--vl-font-family-mono); font-size: var(--vl-font-size-11); line-height: 1.5;
+      color: var(--vl-alias-text-secondary); white-space: pre-wrap; word-break: break-all;
+    }
+    /* 任务窗口 toast 统一左下角（主窗口保持在右下角） */
+    .toast-host { right: auto; left: 16px; bottom: 16px; align-items: flex-start; }
+}

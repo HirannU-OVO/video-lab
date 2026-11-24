@@ -33,7 +33,7 @@ const FFMPEG_REQUIRED_FILTERS = [
   'format', 'signalstats', 'metadata',
 ];
 
-// 必需编码器（硬件编码硬约束）：三档转码格式都走 NVENC ——只查滤镜查不到编码器能力（老版本 ffmpeg 没有 av1_nvenc，会"检测合格但选 AV1 就失败"）
+// 必需编码器（硬件编码硬约束）：三档转码格式都走 NVENC —— 只查滤镜查不到编码器能力。
 const FFMPEG_REQUIRED_ENCODERS = ['h264_nvenc', 'hevc_nvenc', 'av1_nvenc'];
 
 // 环境探测超时（毫秒）：探测异步、不阻塞事件循环，宁可多等，也不要因超时把「没探到」误判成「缺滤镜」。
@@ -369,7 +369,7 @@ class Api {
     // 统一空闲校验队列（见 _idleEnqueue）：启动期不发起批量文件 IO，校验全靠它后台串行完成
     this._idleJobs = [];
     this._idleRunning = false;
-    this._idleDelayMs = 50;                                  // 自适应节流间隔（实测反馈驱动）
+    this._idleDelayMs = 50;                                  // 自适应节流间隔
     this._idleStats = { done: 0, slow: 0, fast: 0, maxMs: 0, timeout: 0 };
     this._idleJobStartedAt = 0;   // 当前 job 的开始时刻（看门狗用）
     // 启动保护期：照预检测那套「后台检测不冻前台」的模式，队列在启动后这段时间内**不消费任何任务**，保证首屏渲染与用户首次操作期间完全不与前台争磁盘 IO。
@@ -1470,15 +1470,14 @@ class Api {
     const d = String(v.label || '').slice(0, 4);
     if (!/^\d{4}$/.test(d)) return false;
     const match = (f) => f.project === project && f.config === name && f.date === d;
-    // ★ 0 字节日志不算「有日志」—— 与 _configHasEffectiveLog 必须是**同一口径**。
+    // ★ 空壳日志不算「有日志」—— 与 _configHasEffectiveLog 保持同一口径（真有成片/片段条目才算有效）。
     //   hasLog 同时驱动前端「禁用覆盖当前配置」与后端「拒绝覆盖请求」两个决定；两处不一致会出现
     //   「按钮看起来禁用了、请求发出去却被放行」的错位。空日志没有配对价值（复刻读它同样是空）。
-    const alive = (f) => { try { return fs.statSync(f.path).size > 0; } catch (e) { return false; } };
     // 外部 * 配置没有对应日志
     if (v.isExternal) return false;
     // 成片内：必须与配置位于同一成片文件夹的日志才能跳
-    const cfgDir = path.dirname(v.path);
-    return logs.some((f) => match(f) && path.dirname(f.path) === cfgDir && alive(f));
+    const cfgDir = path.dirname(path.resolve(v.path)).toLowerCase();
+    return logs.some((f) => match(f) && path.dirname(path.resolve(f.path)).toLowerCase() === cfgDir && this._isLogEffective(f.path));
   }
 
   _buildVersions(projectDir, name) {
@@ -1655,24 +1654,69 @@ class Api {
     return out.join('\r\n') + '\r\n';
   }
 
-  // 「该配置是否已有**有效**日志」—— 配置与日志强联动判定的唯一入口（改名、覆盖保存共用）。
-  // ⚠ 必须真扫：结论用于**拒绝用户**，只能依据磁盘真相；_collectLogFiles() 的缓存指纹只覆盖一级项目目录 mtime，子目录里删日志察觉不到。
-  // ⚠ 0 字节日志不算（与 _versionHasLog 同一口径）：没有配对价值，却会把改名/覆盖两条出口全堵死。
-  _configHasEffectiveLog(abs, project, baseName, dir) {
+  // 判断一份日志是否为「有效日志」（真有条目，而非 0 字节或仅有表头的空壳）。
+  // 复刻与配对依赖它；空壳日志无复刻价值，不应阻挡改名或覆盖。
+  _isLogEffective(logPath) {
     try {
-      this._collectLogFiles(true);                        // ← 无条件真扫：先把缓存刷成磁盘真相
-      const logs = (this._collectLogFiles().files) || [];  // 刚真扫过，此处内存缓存即真相
+      if (!logPath || !fs.existsSync(logPath)) return false;
+      if (fs.statSync(logPath).size === 0) return false;
+      const entries = this._parseLog(logPath);
+      if (!Array.isArray(entries) || entries.length === 0) return false;
+      return entries.some((e) => Boolean((e.video && String(e.video).trim()) || (Array.isArray(e.clips) && e.clips.length > 0)));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 查找与给定配置物理配对的日志清单（同项目 + 同配置名 + 同成片目录）。
+  // ⚠ 外部配置（*，isExternal）绝无对应成片日志，同目录约束绝不可跳过。
+  _pairedLogsOfConfig(abs, project, baseName, dir) {
+    try {
+      this._collectLogFiles(true);
+      const logs = (this._collectLogFiles().files) || [];
       const v = (this.listVersions(project, baseName) || [])
         .find((x) => x && x.path && path.resolve(x.path).toLowerCase() === path.resolve(abs).toLowerCase());
-      const pairing = logs.filter((f) => f.project === project
+      if (v && v.isExternal) return [];
+      const targetDir = path.resolve(dir).toLowerCase();
+      const matched = logs.filter((f) => f.project === project
         && String(f.config || '').trim() === baseName
-        && ((v && v.isExternal) ? true : path.dirname(f.path).toLowerCase() === path.resolve(dir).toLowerCase()));
-      // 判空只对"配对上的这少数几条"做 stat，代价可忽略
-      return pairing.some((f) => { try { return fs.statSync(f.path).size > 0; } catch (e) { return false; } });
+        && path.dirname(path.resolve(f.path)).toLowerCase() === targetDir);
+      // 同时兜底直扫 targetDir 避免缓存未扫到的物理同目录日志 txt
+      const seen = new Set(matched.map((m) => path.resolve(m.path).toLowerCase()));
+      try {
+        if (fs.existsSync(dir)) {
+          for (const ent of fs.readdirSync(dir)) {
+            if (!ent.toLowerCase().endsWith('.txt') || !LOG_NAME_RE.test(ent)) continue;
+            const full = path.join(dir, ent);
+            const fullNorm = path.resolve(full).toLowerCase();
+            if (seen.has(fullNorm)) continue;
+            const cfg = this._configNameFromLog(full);
+            // 严格全等判定：只有解析出的配置名与 baseName 完全一致才配对，杜绝前缀碰撞
+            if (cfg === baseName) {
+              seen.add(fullNorm);
+              matched.push({ project, name: ent, path: full, config: cfg });
+            }
+          }
+        }
+      } catch (eDir) {}
+      return matched;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // 「该配置是否已有**有效**日志」—— 配置与日志强联动判定的唯一入口（覆盖保存守门）。
+  // ⚠ 必须真扫：结论用于拒绝或连带，只能依据磁盘真相；
+  // ⚠ 只有真包含成片/片段条目的日志才算有效（空壳日志不算）。
+  _configHasEffectiveLog(abs, project, baseName, dir) {
+    try {
+      const pairing = this._pairedLogsOfConfig(abs, project, baseName, dir);
+      return pairing.some((f) => this._isLogEffective(f.path));
     } catch (e) { return false; }
   }
 
   // 就地改名**当前这一个**配置文件：不做「配置级改名」（不波及其它日期分支的历史版本，只改用户指定的这个文件）。
+  // 若配对有日志，连带改名日志以保持配对关系；若日志改名失败则回滚配置改名。
   _renameConfigFile(filePath, newName) {
     const abs = path.resolve(filePath);
     const ext = path.extname(abs) || '.txt';
@@ -1681,13 +1725,12 @@ class Api {
     if (bad) return { ok: false, error: bad };
     const dir = path.dirname(abs);
     const dest = path.join(dir, newName + ext);
-    try { if (fs.existsSync(dest)) return { ok: false, error: '该目录下已有同名配置：' + newName }; } catch (e) {}
-    // 有对应日志 → 拒绝改名：日志与配置按名字配对，改名会让这份日志再也配不上本配置
-    const project = this._projectOf(abs);
-    const hasLog = this._configHasEffectiveLog(abs, project, oldBase, dir);
-    if (hasLog) {
-      return { ok: false, error: '该配置已有对应日志（配置与日志按名字配对，复刻依赖它），改名会让日志失去关联；如需改名请先处理掉日志' };
-    }
+    try {
+      if (fs.existsSync(dest) && dest.toLowerCase() !== abs.toLowerCase()) {
+        return { ok: false, error: '该目录下已有同名配置：' + newName };
+      }
+    } catch (e) {}
+
     // 任务占用保护：非终态任务把它记在 env.REPLICA_TXT 上（续跑也直接读这个路径）——改名会让任务读不到配置，故有引用即拒绝，让用户等任务结束后再改。
     const busyStates = ['running', 'queued', 'paused', 'interrupted', 'stopped'];
     const busy = [...((this.tasks && this.tasks.values) ? this.tasks.values() : [])]
@@ -1698,18 +1741,64 @@ class Api {
         return { ok: false, error: '该配置正被任务「' + (t.title || '') + '」使用，请等任务结束后再改名' };
       }
     }
-    // 仅大小写不同时，Windows 上 renameSync 目标被视为已存在 → 经临时名两步走（失败改回）
-    const caseOnly = oldBase.toLowerCase() === newName.toLowerCase();
-    try {
-      if (caseOnly) {
-        const tmp = path.join(dir, '.vl-rename-' + Date.now() + ext);
-        fs.renameSync(abs, tmp);
-        try { fs.renameSync(tmp, dest); } catch (e) { try { fs.renameSync(tmp, abs); } catch (e2) {} throw e; }
-      } else {
-        fs.renameSync(abs, dest);
+
+    // 查找配对日志（同成片目录内的关联日志）：连带改名以保持配对关系
+    const project = this._projectOf(abs);
+    const pairedLogs = this._pairedLogsOfConfig(abs, project, oldBase, dir);
+    const logRenamePlans = [];
+    for (const pl of pairedLogs) {
+      const logBase = path.basename(pl.path);
+      const parsed = this._parseLogFilename(logBase);
+      // 严格判定：解析出的配置名必须完全等于 oldBase，禁止 split/join 全局子串替换
+      if (!parsed || parsed.config !== oldBase) continue;
+      const newLogName = parsed.prefix + newName + parsed.suffix;
+      if (newLogName !== logBase) {
+        const newLogPath = path.join(path.dirname(pl.path), newLogName);
+        if (fs.existsSync(newLogPath) && newLogPath.toLowerCase() !== pl.path.toLowerCase()) {
+          return { ok: false, error: '目标日志文件已存在：' + newLogName };
+        }
+        logRenamePlans.push({ from: pl.path, to: newLogPath });
       }
+    }
+
+    const renameFileSafe = (from, to) => {
+      const caseOnly = from.toLowerCase() === to.toLowerCase() && from !== to;
+      if (caseOnly) {
+        const tmp = path.join(path.dirname(from), '.vl-rename-' + Date.now() + '-' + Math.random().toString(36).slice(2) + path.extname(from));
+        fs.renameSync(from, tmp);
+        try { fs.renameSync(tmp, to); } catch (e) { try { fs.renameSync(tmp, from); } catch (e2) {} throw e; }
+      } else {
+        fs.renameSync(from, to);
+      }
+    };
+
+    try {
+      renameFileSafe(abs, dest);
     } catch (e) { return { ok: false, error: '改名失败：' + ((e && e.message) || e) }; }
-    return { ok: true, path: dest };
+
+    // 执行配对日志重命名；若失败则回滚已改名日志及配置文件
+    const doneLogs = [];
+    if (logRenamePlans.length > 0) {
+      try {
+        for (const plan of logRenamePlans) {
+          renameFileSafe(plan.from, plan.to);
+          doneLogs.push(plan);
+        }
+      } catch (err) {
+        for (const done of doneLogs) {
+          try { renameFileSafe(done.to, done.from); } catch (eRoll) {}
+        }
+        try { renameFileSafe(dest, abs); } catch (eRoll) {}
+        return { ok: false, error: '日志改名失败，已回滚配置改名：' + ((err && err.message) || err) };
+      }
+      try { this._collectLogFiles(true); } catch (e) {}
+    }
+
+    return { ok: true, path: dest, renamedLogs: doneLogs.map((p) => p.to) };
+  }
+
+  renameConfig(filePath, newName) {
+    return this._renameConfigFile(filePath, newName);
   }
 
   saveConfig(filePath, folders, excludes, watermark, newName) {
@@ -2360,7 +2449,7 @@ class Api {
     // ⚠ 让路粒度 24（不要再放大）：冷态下一次让路前最多 24 次随机 IO，再多会把机械盘队列打满、连带冻住主线程。
     const YIELD = 24;
     let yields = 0;
-    // 阶段 5：接入统一让路查询（_verifyEnqueue 提供的 ctx.shouldYield）——
+    // 接入统一让路查询（_verifyEnqueue 提供的 ctx.shouldYield）——
     // 前台刚有活动/有任务在跑时多喘一口。纯增量：不改变原有让路节奏，只在忙时把间隔从 10ms 提到 30ms。
     const shouldYield = (opts && typeof opts.shouldYield === 'function') ? opts.shouldYield : null;
     for (let i = 0; i < list.length; i++) {
@@ -3205,10 +3294,26 @@ class Api {
     return entries;
   }
 
+  // 解析日志文件名，拆分为 tag 前缀、配置名、后缀：
+  // 命名形如：<MMdd[-HH时MM分]>-<配置名>-<拼接|复刻>日志.txt
+  _parseLogFilename(filename) {
+    const base = path.basename(filename || '');
+    const m = /^(\d{4,8}(?:[-_](?:\d+时\d+分(?:\d+秒)?|\d{4,6}))?)-(.+)-(拼接日志|复刻日志)\.txt$/i.exec(base);
+    if (!m) return null;
+    return {
+      tag: m[1],
+      config: m[2].trim(),
+      kind: m[3],
+      ext: '.txt',
+      prefix: m[1] + '-',
+      suffix: '-' + m[3] + '.txt',
+    };
+  }
+
   // 从日志文件名提取其所归属的配置名（批量拼接日志形如 MMdd-HH时MM分-配置名-拼接日志.txt）
   _configNameFromLog(logPath) {
-    const m = /^\d{4}-\d+时\d+分-(.+)-(?:拼接|复刻)日志\.txt$/i.exec(path.basename(logPath || ''));
-    return m ? m[1].trim() : '';
+    const p = this._parseLogFilename(logPath);
+    return p ? p.config : '';
   }
 
   // 收集根目录下所有属于某复刻模式的日志文件（命名形如 MMdd-模式名日志.txt）
@@ -3330,7 +3435,7 @@ class Api {
     if (!db) return;
     try {
       const rows = db.prepare('SELECT dir, mtime, entries FROM clip_index').all();
-      // 带分隔符比较：`D:\A` 不能把 `D:\A2\...` 的条目也载进来
+      // 带分隔符比较：前缀匹配需加路径分隔符，避免 /path/A 误匹配 /path/A2/...
       const prefix = String(this.root || '').replace(/[\\/]+$/, '') + path.sep;
       for (const r of rows) {
         if (!String(r.dir).startsWith(prefix)) continue; // 仅载入当前工作目录下的条目
@@ -3569,6 +3674,24 @@ class Api {
       try { out[s] = fs.existsSync(s); } catch (e) { out[s] = false; }
     }
     return out;
+  }
+
+  // 读取指定日志文件尾部 N 行
+  readLogTail(filePath, nLines) {
+    try {
+      if (!filePath) return { ok: false, error: '缺少日志文件路径' };
+      const abs = path.resolve(filePath);
+      if (!fs.existsSync(abs)) return { ok: false, error: '日志文件不存在: ' + filePath };
+      const n = Math.max(1, parseInt(nLines, 10) || 100);
+      const text = fs.readFileSync(abs, 'utf8');
+      const lines = text.split(/\r?\n/);
+      if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+      const totalLines = lines.length;
+      const tail = lines.slice(-n);
+      return { ok: true, path: abs, lines: tail, totalLines, count: tail.length };
+    } catch (e) {
+      return { ok: false, error: String(e && e.message || e) };
+    }
   }
 
   _parseLog(logPath, text) {
@@ -4025,6 +4148,15 @@ class Api {
     return list;
   }
 
+  // 查询单个任务状态详情
+  getTask(taskId) {
+    if (!taskId) return { ok: false, error: '缺少 taskId' };
+    const list = this.snapshotTasks();
+    const task = list.find((t) => t.id === String(taskId));
+    if (!task) return { ok: false, error: '未找到任务: ' + taskId };
+    return { ok: true, task };
+  }
+
   _emitTasks() {
   if (this.onTasksChanged) this.onTasksChanged(this.snapshotTasks());
   this._schedulePersist();
@@ -4239,9 +4371,7 @@ class Api {
     } catch (e) {}
     return healed;
   }
-  // 启动后异步预热「成片是否仍在磁盘」判定所需的目录/文件元数据（restoreTasks 的延后部分）。
-  // 为什么需要：_taskHasOutput 是**同步**判定（被 snapshotTasks 逐任务调用），而历史任务的成片
-  // 目录多在机械盘 —— 冷启动逐目录访问的代价明显。
+  // 启动后异步预热「成片是否仍在磁盘」判定所需的目录/文件元数据。
   _idleEnqueue(key, run) {
     if (!key || typeof run !== 'function') return false;
     if (!this._idleJobs) this._idleJobs = [];
@@ -4340,7 +4470,7 @@ class Api {
     };
   }
 
-  // 把队列跑空（回归/手动排查用；正常使用不需要），注意要同时等 `_idleRunning` 结束：job 是**出队后才执行**的，只看队列长度会提前返回。
+  // 把队列跑空，注意要同时等 `_idleRunning` 结束：job 是**出队后才执行**的，只看队列长度会提前返回。
   async drainIdleQueue(timeoutMs) {
     const deadline = Date.now() + (Number(timeoutMs) || 30000);
     while (((this._idleJobs && this._idleJobs.length) || this._idleRunning) && Date.now() < deadline) {
@@ -4494,6 +4624,20 @@ class Api {
   hasQueuedTask() {
     for (const t of this.tasks.values()) if (t.status === 'queued') return true;
     return false;
+  }
+  getPendingTasks() {
+    return [...this.tasks.values()]
+      .filter((t) => t.status === 'running' || t.status === 'queued' || (t.status === 'paused' && (t.softPaused || t._softPaused)))
+      .map((t) => ({ id: t.id, status: t.status, softPaused: !!(t.softPaused || t._softPaused), title: t.title }));
+  }
+  call(cmd, ...args) {
+    if (cmd === 'pause') return this.pauseTask(...args);
+    if (cmd === 'resume') return this.continueReplica(...args);
+    if (cmd === 'requeue') return this.resumeTask(...args);
+    if (cmd === 'continue_replica') return this.continueReplica(...args);
+    if (cmd === 'resume_task') return this.resumeTask(...args);
+    if (typeof this[cmd] === 'function') return this[cmd](...args);
+    return { ok: false, error: 'unknown cmd ' + cmd };
   }
   // 已结束任务单行删除（运行/排队/暂停中的任务不可删；连带删除任务标记文件）
   clearTask(id) {
@@ -5822,7 +5966,7 @@ class Api {
               const stderrTail = String((err && err.data && err.data.length) ? err.data.toString('utf8') : '').slice(-1500);
               // 引擎报错块优先：先把「错误信息」那几行提到摘要里，肉眼扫读即可见
               // 摘要优先取「错误详情」（信息量最大：含具体路径/原因），其次「出错步骤」等，
-              // 目标是扫一眼错误日志就知道为什么失败，不必展开 JSON
+              // 目标是扫一眼错误日志即可见失败原因，不必展开 JSON
               let why = '';
               for (const l of (task.log || [])) {
                 const t = String(l || '').trim();
@@ -5865,7 +6009,7 @@ class Api {
           if (task.type === 'tool') this._cleanupBackups();
           // ★ 结果快照（追加进既有 .log）：提交时那份只答「打算做什么」，
           //   这份答「实际发生了什么」—— 耗时 / 成败 / 失败原因 / 产出规模。
-          //   两者合起来才是完整的一次任务记录；只有提交侧快照时，"为什么失败"是缺失的。
+          //   两者合起来才是完整的一次任务记录；补充失败原因记录。
           try { this._lg('RUN', 'task.result', '任务结果快照 · ' + String(task.title || ''), { spec: this._taskResultText(task, status) }); } catch (e4) { /* 快照失败不影响主流程 */ }
           if (status === 'error') this._notifyFailSoon(task);
           // 队列已无待运行任务（queued 空）即视为「本轮跑完」——此时可能还有**暂停待续**的任务
@@ -7448,7 +7592,7 @@ class Api {
   // 批量任务续跑的配置重定位。
   // 背景：配置正本在首次运行时被移入成片目录归档（引擎与 PS1 同语义），续跑沿用旧路径必然失效。
   // 关键约束：成片名里含「配置所在目录名」，若直接改用归档路径，续跑产物名会多出一段目录名；
-  //   故必须先复制回原路径再以原路径运行（复制幂等，引擎读到后会再次移回归档位置）。
+  //   故必须先复制回原路径再以原路径运行（复制幂等，引擎读到后会再次移回原位置）。
   _batchMissingIndices(t, src) {
     try {
       const total = Number((t.env || {}).BATCH_COUNT) || 0;
@@ -7792,7 +7936,7 @@ class Api {
    *  包内含本机路径 → 文件头附提示（外发前自行打码）。 */
   // 诊断包路径打码（外发前用）：只保留**文件名**，盘符与各级目录一律折叠 ——
   // 目录名、盘符、任务名都可能含业务信息，而排查只需知道"是哪个文件"。
-  // 例：`E:\项目名\9月\0927\配置.txt` → `<路径>\配置.txt`。
+  // 例：`<工作根>\项目名\9月\0927\配置.txt` → `<路径>\配置.txt`。
   _maskDiagPaths(text) {
     const s = String(text == null ? '' : text);
     return s

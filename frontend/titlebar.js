@@ -3,7 +3,7 @@
 // 依赖 preload 暴露的 txapi.window_* 系列；无 txapi（纯浏览器预览）时按钮静默无操作。
 (function () {
   'use strict';
-  function $(id) { return document.getElementById(id); }
+  var $ = VL.$;   // 取元素：实现见 common.js
   function applyCaps() {
     var bar = $('winTitlebar');
     if (!bar || !window.txapi || !txapi.window_caps) return;
@@ -23,8 +23,15 @@
         if (close) close.style.display = caps.closable ? '' : 'none';
       }
       var title = bar.querySelector('.win-titlebar__title');
-      if (title) title.textContent = String(document.title || '').replace(/^Video Lab\s*-\s*/, '') || 'Video Lab';
+      if (title) title.textContent = pageTitleText();
     }).catch(function () {});
+  }
+  // 标题栏显示文本：剥离产品名前缀，只留页面名；主窗口回落为 "Video Lab"
+  function pageTitleText() {
+    var t = String(document.title || '');
+    t = t.replace(/^Video Lab\s*-\s*/, '');
+    if (!t || /^Video Lab$/.test(t)) return 'Video Lab';
+    return t;
   }
   function syncMaxIcon() {
     var bar = $('winTitlebar');
@@ -43,7 +50,8 @@
     if (!bar) return;
     // 浏览器侧隐藏窗口控制按钮：独立标签页（不在 iframe 内）时浏览器自带标签栏，隐藏按钮；
     // iframe 内嵌模态（设置页在浏览器模态中）则保留关闭按钮，与本体一致的关闭交互
-    if (VL.host.isHttp && window.self === window.top) {
+    // ⚠ 判宿主不能用 isHttp（软件端页面也可能走 http），否则窗口按钮会被隐藏
+    if (VL.host.isElectron === false && window.self === window.top) {
       var ctrls = bar.querySelector('.win-titlebar__controls');
       if (ctrls) ctrls.style.display = 'none';
     }

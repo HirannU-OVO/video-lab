@@ -13,14 +13,9 @@
     var t = ev.target;
     if (t && t.tagName === 'INPUT' && (t.type === 'number' || t.type === 'range')) ev.preventDefault();
   }, { passive: false });
-  function $(id) { return document.getElementById(id); }
-  function getApi() { return window.txapi || null; }
-  function call(method) {
-    var args = Array.prototype.slice.call(arguments, 1);
-    var api = getApi();
-    if (!api || typeof api[method] !== 'function') return Promise.reject(new Error('功能暂不可用'));
-    return Promise.resolve().then(function () { return api[method].apply(api, args); });
-  }
+  var $ = VL.$;   // 取元素：实现见 common.js
+  function getApi() { return VL.api.getApi(); }
+  var call = VL.api.call;   // 调用原生能力：实现见 common.js
 
   // 任务状态文案统一取 VL.STATUS_TEXT，勿在本文件另写一份
   var STATUS_TEXT = (window.VL && window.VL.STATUS_TEXT) || { queued: '排队中', paused: '已暂停', running: '运行中', done: '已完成', error: '失败', stopped: '已停止', interrupted: '已中断' };
@@ -77,7 +72,7 @@
         // 置灰项仍可点击：点击关闭菜单并以 toast 提示不可用原因（仅告知，不开大窗）
         b.className = 'ctx-menu__btn--disabled';
         if (it.title) b.title = it.title;
-        b.addEventListener('click', function () { teardownMenu(); toast(it.title || it.label + '不可用', true); });
+        b.addEventListener('click', function () { teardownMenu(); toast(it.title || it.label + '不可用', 'warn'); });
         return;
       }
       if (it.submenu && it.submenu.length) {
@@ -121,11 +116,9 @@
   }
 
   // 图标统一来自 icons.js 全局库（硬约束：不在业务文件维护 ICONS/icon 副本）
-  function icon(name, size, cls) { return window.VL_icon ? window.VL_icon(name, size, cls) : ''; }
-  function hydrateIcons(root) { if (window.VL_hydrateIcons) window.VL_hydrateIcons(root); }
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
+  var icon = window.VL_icon || function () { return ''; };
+  var hydrateIcons = window.VL_hydrateIcons || function () {};
+  var escapeHtml = VL.esc;   // HTML 转义：实现见 common.js
   // 主窗口同款模态弹窗（按钮样式复用 styles.css 的 .modal-btn / .modal-card）
   function showDialog(opts) { try { return VL.ui.dialog(opts); } catch (e) { return null; } }
   try { VL.ui.registerDialog(_dialogRender); } catch (e) { /* 门面未就绪也要让页面继续跑 */ }
@@ -135,11 +128,11 @@
       overlay.className = 'modal-overlay';
       var card = document.createElement('div');
       card.className = 'modal-card' + (opts.cardClass ? ' ' + opts.cardClass : '');
-      var html = '<button type="button" class="modal-close" title="关闭">✕</button><div class="modal__title">' + escapeHtml(opts.title) + '</div>';
+      var html = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button><div class="modal__title vl-title">' + escapeHtml(opts.title) + '</div>';
       if (opts.message) html += '<div class="modal__message">' + escapeHtml(opts.message) + '</div>';
-      html += '<div class="modal__actions">';
+      html += '<div class="modal__actions vl-toolbar">';
       (opts.buttons || []).forEach(function (b) {
-        var cls = 'modal-btn' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '');
+        var cls = 'modal-btn vl-btn vl-btn--lift' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '');
         html += '<button type="button" class="' + cls + '">' + escapeHtml(b.label) + '</button>';
       });
       html += '</div>';
@@ -171,29 +164,7 @@
   // 提示统一走 VL.ui 门面：日志由门面记一次（唯一日志点），这里只负责渲染。
   function toast(message, type) { try { return VL.ui.toast(message, type); } catch (e) { return null; } }
   try { VL.ui.registerToast(_toastRender); } catch (e) { /* 门面未就绪也要让页面继续跑 */ }
-  function _toastRender(message, type) {
-    var host = document.getElementById('toastHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'toastHost';
-      host.className = 'toast-host';
-      document.body.appendChild(host);
-    }
-    var el = document.createElement('div');
-    var t = type === true ? 'error' : (String(type || 'info'));
-    var ic = t === 'ok' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-      : t === 'error' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-    el.className = 'toast toast--' + t;
-    el.innerHTML = '<span class="toast__icon">' + ic + '</span><span class="toast__text"></span>';
-    el.querySelector('.toast__text').textContent = String(message || '');
-    host.appendChild(el);
-    requestAnimationFrame(function () { el.classList.add('toast--show'); });
-    setTimeout(function () {
-      el.classList.remove('toast--show');
-      setTimeout(function () { try { el.remove(); } catch (e) {} }, 300);
-    }, 3200);
-  }
+  function _toastRender(message, type) { return VL.ui.toastRender(message, type); }
   // 记录最后一次点击的可作为锚点的元素：气泡确认未显式传 anchor 时用它定位（气泡内部交互不更新）
   var _popAnchor = null; // { el, rect }：rect 为元素当时的位置快照，供元素随后被移除时仍能定位
   // 设置气泡的归属锚点：气泡应锚在「被操作对象」（如任务卡片）上，而非临时菜单项
@@ -240,8 +211,8 @@
       if (o.title) html += '<div class="vl-pop__title"></div>';
       if (o.message) html += '<div class="vl-pop__msg"></div>';
       html += '<div class="vl-pop__actions">'
-        + '<button type="button" class="vl-pop__btn" data-k="cancel"></button>'
-        + '<button type="button" class="vl-pop__btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn" data-k="cancel"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
         + '</div>';
       pop.innerHTML = html;
       if (o.title) pop.querySelector('.vl-pop__title').textContent = o.title;
@@ -399,11 +370,11 @@
       '<span class="task-card__tag"></span>' +
       '<span class="task-card__time"></span>' +
       '<span class="task-card__lock"></span>' +
-      '<button class="task-card__pause">' + icon('pause', 12) + '暂停</button>' +
-      '<button class="task-card__stop">' + icon('stop', 12) + '停止</button>' +
-      '<button class="task-card__rerun" title="使用开始任务时的配置重新制作，删除上次失败的成片与日志">' + icon('rotate-ccw', 12) + '重新开始</button>' +
+      '<button class="task-card__pause vl-btn">' + icon('pause', 12) + '暂停</button>' +
+      '<button class="task-card__stop vl-btn">' + icon('stop', 12) + '停止</button>' +
+      '<button class="task-card__rerun vl-btn" title="使用开始任务时的配置重新制作，删除上次失败的成片与日志">' + icon('rotate-ccw', 12) + '重新开始</button>' +
       '<button class="task-card__continue" title="仅续跑失败或未完成的成片，不删除已成功产物">' + icon('play', 12) + '继续制作</button>' +
-      '<button class="task-card__del" title="从列表中移除该任务">' + icon('x', 12) + '</button>';
+      '<button class="task-card__del vl-btn" title="从列表中移除该任务">' + icon('x', 12) + '</button>';
     card.appendChild(header);
     header.querySelector('.task-card__handle').innerHTML = icon('grip-vertical', 14);
 
@@ -473,8 +444,8 @@
         }, e.currentTarget).then(function (ok) {
           if (!ok) return;
           call('clear_task', cur.id).then(function (r) {
-            if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), true);
-          }).catch(function (err) { toast('删除失败：' + err.message, true); });
+            if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), 'error');
+          }).catch(function (err) { toast('删除失败：' + err.message, 'error'); });
         });
         return;
       }
@@ -487,8 +458,8 @@
         }, e.currentTarget).then(function (ok) {
           if (!ok) return;
           call('clear_task', cur.id).then(function (r) {
-            if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), true);
-          }).catch(function (err) { toast('删除失败：' + err.message, true); });
+            if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), 'error');
+          }).catch(function (err) { toast('删除失败：' + err.message, 'error'); });
         });
         return;
       }
@@ -502,8 +473,8 @@
       // 已完成任务：与清除按钮同款弹窗（+成片 / 全部清除可选）
       if (cur.status === 'done') { openClearDialog(null, { ids: [cur.id], statuses: ['done'] }); return; }
       call('clear_task', cur.id).then(function (r) {
-        if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), true);
-      }).catch(function (err) { toast('删除失败：' + err.message, true); });
+        if (!r || !r.ok) toast('删除失败：' + ((r && r.error) || '未知错误'), 'error');
+      }).catch(function (err) { toast('删除失败：' + err.message, 'error'); });
     });
     // 右键菜单：按任务状态提供 置顶/暂停/继续/打开文件夹
     card.addEventListener('contextmenu', function (e) {
@@ -568,8 +539,8 @@
     if (waiting.length < 2) return;
     if (waiting.indexOf(card.dataset.taskId) < 0) return;
     call('reorder_tasks', waiting).then(function (r) {
-      if (r && !r.ok) toast('调整顺序失败：' + (r.error || '未知错误'), true);
-    }).catch(function (err) { toast('调整顺序失败：' + err.message, true); });
+      if (r && !r.ok) toast('调整顺序失败：' + (r.error || '未知错误'), 'error');
+    }).catch(function (err) { toast('调整顺序失败：' + err.message, 'error'); });
   }
 
   function updateCard(rec, t) {
@@ -600,7 +571,10 @@
     }
     var tagEl = rec.header.querySelector('.task-card__tag');
     tagEl.textContent = TYPE_TEXT[t.type] || t.type || '';
-    tagEl.className = 'task-card__tag' + ((t.type === 'batch' || t.type === 'replica' || t.type === 'mask' || t.type === 'tool') ? ' task-card__tag--' + t.type : '');
+    tagEl.className = 'task-card__tag vl-count' + ((t.type === 'batch' || t.type === 'replica' || t.type === 'mask' || t.type === 'tool') ? ' task-card__tag--' + t.type : '');
+    // 稳定锚点：皮肤按 [data-region="task-tag"][data-kind="…"] 覆盖底色，不必依赖业务类名
+    tagEl.setAttribute('data-region', 'task-tag');
+    tagEl.setAttribute('data-kind', t.type || '');
     var lockText = LOCK_TEXT[t.lockState] || '';
     var lockEl = rec.header.querySelector('.task-card__lock');
     lockEl.textContent = lockText;
@@ -664,7 +638,9 @@
         pauseBtn.style.display = 'none';
       } else {
       pauseBtn.style.display = '';
-      pauseBtn.className = 'task-card__pause';
+      // ⚠ className 是整体覆盖：必须带上 vl-btn，否则只剩 --vl-btn-* 变量无人消费，
+      //    按钮会退回浏览器默认外观（原生灰底 / 2px outset 边框 / 13px 字号）。
+      pauseBtn.className = 'task-card__pause vl-btn';
       pauseBtn.disabled = false;
       pauseBtn.innerHTML = icon('pause', 12) + '暂停';
       pauseBtn.title = t.type === 'tool'
@@ -673,7 +649,7 @@
       }
     } else if (t.status === 'queued') {
       pauseBtn.style.display = '';
-      pauseBtn.className = 'task-card__pause';
+      pauseBtn.className = 'task-card__pause vl-btn';
       pauseBtn.disabled = false;
       pauseBtn.innerHTML = icon('pause', 12) + '暂停';
       pauseBtn.title = '移出执行队列（点击继续可插回原位置）';
@@ -683,7 +659,7 @@
         pauseBtn.style.display = 'none';
       } else {
         pauseBtn.style.display = '';
-        pauseBtn.className = 'task-card__pause task-card__pause--resume';
+        pauseBtn.className = 'task-card__pause task-card__pause--resume vl-btn';
         pauseBtn.disabled = false;
         pauseBtn.innerHTML = icon('play', 12) + '继续';
         pauseBtn.title = '按当前位置插回执行队列';
@@ -827,25 +803,25 @@
     var card = document.createElement('div');
     card.className = 'modal-card modal-card--wide';
     card.innerHTML =
-      '<button type="button" class="modal-close" title="关闭">✕</button>' +
-      '<div class="modal__title">重分组</div>' +
+      '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>' +
+      '<div class="modal__title vl-title">重分组</div>' +
       '<div class="modal__message">为任务「' + escapeHtml(t.title || '') + '」的成片重新分组（已有分组字母会被替换）。请输入分组数：</div>' +
       '<div class="modal__input-row"><input type="number" class="modal-input" id="rgInput" min="1" max="99" value="1"></div>' +
-      '<div class="modal__actions"><button type="button" class="modal-btn" data-v="cancel">取消</button><button type="button" class="modal-btn modal-btn--primary" data-v="go">开始分组</button></div>';
+      '<div class="modal__actions vl-toolbar"><button type="button" class="modal-btn vl-btn vl-btn--lift" data-v="cancel">取消</button><button type="button" class="modal-btn vl-btn vl-btn--lift modal-btn--primary" data-v="go">开始分组</button></div>';
     overlay.appendChild(card);
     document.body.appendChild(overlay);
     var close = function () { overlay.remove(); };
     var submit = function () {
       var inp = document.getElementById('rgInput');
       var v = parseInt(inp ? inp.value : '', 10);
-      if (!(v > 0)) { toast('请输入大于 0 的分组数', true); return; }
+      if (!(v > 0)) { toast('请输入大于 0 的分组数', 'warn'); return; }
       close();
       call('regroup_task', t.id, v).then(function (r) {
-        if (!r || !r.ok) { toast('重分组失败：' + ((r && r.error) || '未知错误'), true); return; }
+        if (!r || !r.ok) { toast('重分组失败：' + ((r && r.error) || '未知错误'), 'error'); return; }
         var msg = '重分组完成：' + (r.regrouped || 0) + ' / ' + (r.total || 0) + ' 个成片已重新分组，拼接日志已同步修改';
         if (r.errors && r.errors.length) alertDialog(msg + '\n\n部分未处理：\n' + r.errors.slice(0, 5).join('\n'));
         else toast(msg, 'ok');
-      }).catch(function (e) { toast('重分组失败：' + e.message, true); });
+      }).catch(function (e) { toast('重分组失败：' + e.message, 'error'); });
     };
     overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
     card.querySelector('.modal-close').addEventListener('click', close);
@@ -866,8 +842,8 @@
   }
   function locateTask(id, target) {
     call('locate_task', id, target).then(function (r) {
-      if (r && !r.ok) toast('定位失败：' + (r.error || '未知错误'), true);
-    }).catch(function (e) { toast('定位失败：' + e.message, true); });
+      if (r && !r.ok) toast('定位失败：' + (r.error || '未知错误'), 'error');
+    }).catch(function (e) { toast('定位失败：' + e.message, 'error'); });
   }
   function showTaskMenu(x, y, t) {
     var items = [];
@@ -875,12 +851,12 @@
       if (t.type === 'replica') {
         // 复刻：打开复刻产物目录（月份/MMdd/模式目录），而非原日志所在成片目录
         call('open_replica_output', t.id).then(function (r) {
-          if (r && !r.ok) toast(r.error || '复刻成片文件夹不存在', true);
-        }).catch(function (e) { toast(e.message, true); });
+          if (r && !r.ok) toast(r.error || '复刻成片文件夹不存在', 'error');
+        }).catch(function (e) { toast(e.message, 'error'); });
         return;
       }
       call('open_folder_select', t.outDir).then(function (r) {
-        if (r && !r.ok) toast(r.error || '成片文件夹不存在', true);
+        if (r && !r.ok) toast(r.error || '成片文件夹不存在', 'error');
       }).catch(function () {});
     }
     // 打开前的只读探测：目标不可达时把菜单项直接置灰禁用，避免点击后再弹窗
@@ -930,8 +906,8 @@
     if (t.status === 'queued') {
       items.push({ label: '置顶任务', action: function () {
         call('pin_task', t.id).then(function (r) {
-          if (r && !r.ok) toast('置顶失败：' + (r.error || '未知错误'), true);
-        }).catch(function (e) { toast('置顶失败：' + e.message, true); });
+          if (r && !r.ok) toast('置顶失败：' + (r.error || '未知错误'), 'error');
+        }).catch(function (e) { toast('置顶失败：' + e.message, 'error'); });
       } });
       items.push({ label: '暂停任务', action: function () { confirmPause(t); } });
     } else if (t.status === 'paused') {
@@ -960,8 +936,8 @@
     confirmPopover({ title: t.status === 'running' ? '停止任务' : '取消任务', message: msg, okLabel: t.status === 'running' ? '停止' : '取消任务', danger: true }, anchor).then(function (ok) {
       if (!ok) return;
       call('stop_task', t.id).then(function (r) {
-        if (!r || !r.ok) toast('停止失败：' + ((r && r.error) || '未知错误'), true);
-      }).catch(function (e) { toast('停止失败：' + e.message, true); });
+        if (!r || !r.ok) toast('停止失败：' + ((r && r.error) || '未知错误'), 'error');
+      }).catch(function (e) { toast('停止失败：' + e.message, 'error'); });
     });
   }
 
@@ -974,16 +950,16 @@
     confirmPopover({ title: '暂停任务', message: msg, okLabel: '暂停' }, anchor).then(function (ok) {
       if (!ok) return;
       call('pause_task', t.id).then(function (r) {
-        if (!r || !r.ok) { toast('暂停失败：' + ((r && r.error) || '未知错误'), true); return; }
-        if (r.soft) toast('当前成片完成后暂停，剩余部分可「继续任务」续跑');
-      }).catch(function (e) { toast('暂停失败：' + e.message, true); });
+        if (!r || !r.ok) { toast('暂停失败：' + ((r && r.error) || '未知错误'), 'error'); return; }
+        if (r.soft) toast('当前成片完成后暂停，剩余部分可「继续任务」续跑', 'info');
+      }).catch(function (e) { toast('暂停失败：' + e.message, 'error'); });
     });
   }
 
   function confirmResume(t) {
   call('resume_task', t.id).then(function (r) {
-    if (!r || !r.ok) toast('恢复失败：' + ((r && r.error) || '未知错误'), true);
-  }).catch(function (e) { toast('恢复失败：' + e.message, true); });
+    if (!r || !r.ok) toast('恢复失败：' + ((r && r.error) || '未知错误'), 'error');
+  }).catch(function (e) { toast('恢复失败：' + e.message, 'error'); });
 }
 
   function confirmContinue(t, anchor) {
@@ -992,8 +968,8 @@
     confirmPopover({ title: '继续制作', message: msg, okLabel: '继续制作' }, anchor).then(function (ok) {
       if (!ok) return;
       call(t.type === 'mask' ? 'continue_mask' : 'continue_replica', t.id).then(function (r) {
-        if (!r || !r.ok) toast('继续制作失败：' + ((r && r.error) || '未知错误'), true);
-      }).catch(function (err) { toast('继续制作失败：' + err.message, true); });
+        if (!r || !r.ok) toast('继续制作失败：' + ((r && r.error) || '未知错误'), 'error');
+      }).catch(function (err) { toast('继续制作失败：' + err.message, 'error'); });
     });
   }
 
@@ -1006,8 +982,8 @@
       }, anchor).then(function (ok) {
         if (!ok) return;
         call('rerun_tool_task', t.id).then(function (r) {
-          if (!r || !r.ok) toast('重新执行失败：' + ((r && r.error) || '未知错误'), true);
-        }).catch(function (err) { toast('重新执行失败：' + err.message, true); });
+          if (!r || !r.ok) toast('重新执行失败：' + ((r && r.error) || '未知错误'), 'error');
+        }).catch(function (err) { toast('重新执行失败：' + err.message, 'error'); });
       });
       return;
     }
@@ -1015,8 +991,8 @@
     confirmPopover({ title: '重新开始', message: msg, okLabel: '重新开始', danger: true }, anchor).then(function (ok) {
       if (!ok) return;
       call('rerun_task', t.id).then(function (r) {
-        if (!r || !r.ok) toast('重新开始失败：' + ((r && r.error) || '未知错误'), true);
-      }).catch(function (err) { toast('重新开始失败：' + err.message, true); });
+        if (!r || !r.ok) toast('重新开始失败：' + ((r && r.error) || '未知错误'), 'error');
+      }).catch(function (err) { toast('重新开始失败：' + err.message, 'error'); });
     });
   }
 
@@ -1116,7 +1092,7 @@
           hdr.innerHTML =
             '<span class="task-day-group__label">' + day + '</span>' +
             '<span class="task-day-group__line"></span>' +
-            '<span class="task-day-group__count">共 ' + dayCount[day] + ' 个视频</span>';
+            '<span class="task-day-group__count vl-count">共 ' + dayCount[day] + ' 个视频</span>';
           // 点击整个分组头即展开/折叠该日列表（按钮已移除）
           hdr.addEventListener('click', function () {
             doneGroupsExpanded[day] = !doneGroupsExpanded[day];
@@ -1127,7 +1103,8 @@
           var cntEl = hdr.querySelector('.task-day-group__count');
           if (cntEl) cntEl.textContent = '共 ' + dayCount[day] + ' 个视频';
         }
-        hdr.classList.toggle('is-collapsed', !doneGroupsExpanded[day]);
+        if (!doneGroupsExpanded[day]) hdr.setAttribute('data-state', 'collapsed');
+        else hdr.removeAttribute('data-state');
       }
       var rec = rendered[t.id];
       if (!rec) { rec = buildCard(t); rendered[t.id] = rec; }
@@ -1149,7 +1126,8 @@
     });
     var hdr = list.querySelector('.task-day-group[data-day="' + day + '"]');
     if (!hdr) return;
-    hdr.classList.toggle('is-collapsed', !expanded);
+    if (!expanded) hdr.setAttribute('data-state', 'collapsed');
+    else hdr.removeAttribute('data-state');
   }
 
   // 完成时间 → yy.mm.dd 分组键
@@ -1254,11 +1232,11 @@
 
   function doClearDone(day, scope, statuses, ids) {
     call('clear_done_tasks', { day: day || null, scope: scope, statuses: statuses, ids: ids || null }).then(function (r) {
-      if (!r || !r.ok) { toast('清除失败：' + ((r && r.error) || '未知错误'), true); return; }
-      if (r.errors && r.errors.length) toast('部分项目清除失败：' + r.errors.slice(0, 3).join('；'), true);
+      if (!r || !r.ok) { toast('清除失败：' + ((r && r.error) || '未知错误'), 'error'); return; }
+      if (r.errors && r.errors.length) toast('部分项目清除失败：' + r.errors.slice(0, 3).join('；'), 'warn');
       var api = getApi();
       if (api && api.list_tasks) api.list_tasks().then(renderTasks).catch(function () {});
-    }).catch(function (e) { toast('清除失败：' + e.message, true); });
+    }).catch(function (e) { toast('清除失败：' + e.message, 'error'); });
   }
 
   function switchTab(tab) {
@@ -1266,7 +1244,7 @@
     state.tab = tab;
     Array.prototype.forEach.call(document.querySelectorAll('.task-tab'), function (b) {
       var active = b.getAttribute('data-tab') === tab;
-      b.classList.toggle('task-tab--active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     if (tab === 'stopped') state._viewedErr = state._errCount; // 进入查看即消除红底
     updateFab();
@@ -1289,14 +1267,14 @@
     var fabResume = $('fabResumeAll');
     if (fabResume) fabResume.addEventListener('click', function () {
       call('resume_all_tasks').then(function (r) {
-        if (r && !r.ok) toast('暂无暂停的任务', true);
-      }).catch(function (e) { toast('全部继续失败：' + e.message, true); });
+        if (r && !r.ok) toast('暂无暂停的任务', 'info');
+      }).catch(function (e) { toast('全部继续失败：' + e.message, 'error'); });
     });
     var fabPause = $('fabPauseAll');
     if (fabPause) fabPause.addEventListener('click', function () {
       call('pause_all_tasks').then(function (r) {
-        if (r && !r.ok) toast('暂无排队中的任务', true);
-      }).catch(function (e) { toast('全部暂停失败：' + e.message, true); });
+        if (r && !r.ok) toast('暂无排队中的任务', 'info');
+      }).catch(function (e) { toast('全部暂停失败：' + e.message, 'error'); });
     });
     // 已完成分组头右键：清除当日任务（后续三按钮弹窗二次确认）
     var taskListEl = $('taskList');

@@ -1,0 +1,1346 @@
+@layer reset, tokens, base, layout, components, pages, skins, utilities;
+
+/* ─────────────────────────────────────────────────────────────
+   基础组件层
+   
+   四个基础组件类：.vl-btn / .vl-input / .vl-check / .vl-tag
+   差异用两个维度表达：
+     variant（语义）—— 默认 / --primary / --ghost / --danger / --subtle
+     size（尺寸）   —— 默认 md / --sm / --lg
+   状态用属性表达：
+     [disabled] / [aria-pressed="true"] / [data-loading="1"] / [aria-invalid="true"]
+   ───────────────────────────────────────────────────────────── */
+
+@layer components {
+  /* ═══ 按钮 ═══════════════════════════════════════════════ */
+  .vl-btn {
+    /* 尺寸档：xs 20px / sm 24px / 默认 28px / lg 32px */
+    --vl-btn-h: 28px;
+    /* 垂直内距：默认 0（固定高度靠 --vl-btn-h）。
+       内容撑高的按钮（菜单项 / 列表项）设 --vl-btn-h: auto 并给这里一个值。 */
+    --vl-btn-py: 0;
+    /* 图标与文字的间距：默认 6px */
+    --vl-btn-gap: 6px;
+    /* 行高：默认 1（固定高度按钮靠 --vl-btn-h 撑）。
+       内容撑高的整行元素（列表项/配置项）设 --vl-btn-h: auto 后，
+       行高直接决定内容盒高度 —— 不设的话会比原设计矮一截。 */
+    --vl-btn-lh: normal;   /* 与未设样式的按钮一致：normal，不用 1（1 会把行距压紧、内容撑高的按钮变矮） */
+    --vl-btn-px: 12px;
+    --vl-btn-fs: 13.3333px;   /* = 40/3，Chrome UA 默认字号 */
+    /* 字重：默认 500。常规按钮若需 400 由页面类覆盖 */
+    --vl-btn-fw: 500;
+    /* 悬浮 / 按下的**位移与投影**反馈：默认无（普通按钮不该跳），
+       需要「悬浮浮起」观感的用 --lift 变体，或由页面/皮肤给变量。
+       ⚠ 与尺寸、颜色分开：这样「悬浮反馈」是全站一致的能力，各按钮只调数值。 */
+    --vl-btn-lift-hover: 0;
+    --vl-btn-lift-active: 0;
+    /* 常态投影：默认 none（普通按钮不浮起）。
+       给「带内阴影/外发光」的按钮（如皮肤里的金边按钮）用。 */
+    --vl-btn-shadow: none;
+    --vl-btn-shadow-hover: none;
+    /* 按下投影：默认跟随悬浮投影。
+       ⚠ :active 必须把 hover 设过的属性全部覆盖一遍，否则鼠标按住后移出按钮时
+         :hover 失效、未覆盖的属性（如 box-shadow）会突然回退 → 视觉上闪一下。 */
+    --vl-btn-shadow-active: var(--vl-btn-shadow);   /* 按下投影收到常态（下沉感） */
+    /* ── 全部视觉状态的唯一出口 ────────────────────────────────
+       ⚠ 按钮本体只消费变量，变体与皮肤均通过变量控制：
+         · 常态     --vl-btn-bg / --vl-btn-border / --vl-btn-color
+         · 悬浮     --vl-btn-bg-hover / --vl-btn-border-hover（缺省跟随常态边框）
+         · 按下     --vl-btn-bg-active / --vl-btn-border-active
+         · 禁用     --vl-btn-bg-disabled / --vl-btn-border-disabled / --vl-btn-color-disabled
+       悬浮、按下的「方向」全站统一：悬浮变亮一档、按下变暗一档。 */
+    --vl-btn-bg: var(--vl-alias-bg-base-default);
+    --vl-btn-border: var(--vl-alias-border-neutral-l2);
+    /* 边框宽度也走变量：支持无边框变体 */
+    --vl-btn-border-width: 1px;
+    /* 圆角：默认 6px。图标按钮 / 紧凑按钮 / 圆形按钮各自覆盖。 */
+    --vl-btn-radius: var(--vl-static-radius-6);
+    --vl-btn-color: var(--vl-alias-text-default);
+    --vl-btn-bg-hover: var(--vl-alias-bg-base-secondary);
+    --vl-btn-border-hover: var(--vl-btn-border);
+    /* 悬浮/按下时的边框宽度（默认沿用常态宽度）。
+       提供变量是为了让「悬浮去掉边框」这类需求也能走变量，而不是在皮肤里写 border: none
+       —— 那样会在鼠标移出时 :hover 失效、边框突然回来，看起来像闪一下。 */
+    --vl-btn-border-width-hover: var(--vl-btn-border-width);
+    /* 文字色也走变量：皮肤常需要「悬浮时文字变亮」（如女仆皮肤的浅金→亮金），
+       若只允许改背景，皮肤就只能用类名覆盖 color —— 那正是要消灭的写法。 */
+    --vl-btn-color-hover: var(--vl-btn-color);
+    /* 默认「按下 = 悬浮」，需要更深按下的按钮自行覆盖 */
+    --vl-btn-bg-active: var(--vl-alias-bg-base-tertiary);
+    --vl-btn-border-active: var(--vl-btn-border-hover);
+    --vl-btn-border-width-active: var(--vl-btn-border-width-hover);
+    --vl-btn-color-active: var(--vl-btn-color-hover);
+    /* 选中态三要素（aria-pressed / aria-checked）：
+       默认取品牌色实底（与切换按钮原有的手写规则一致，白蓝/黑橙观感不变）；
+       皮肤或变体希望「选中仍透明、只提亮文字」时把前两项指成 transparent 即可
+       （女仆皮肤就是这样——它靠下方金色下划线标识选中，不用实底）。 */
+    --vl-btn-bg-pressed: var(--vl-alias-brand-500);
+    --vl-btn-border-pressed: var(--vl-alias-brand-500);
+    --vl-btn-color-pressed: var(--vl-alias-text-onaccent);
+    --vl-btn-bg-disabled: var(--vl-alias-bg-base-tertiary);
+    --vl-btn-border-disabled: var(--vl-alias-border-neutral-l1);
+    --vl-btn-color-disabled: var(--vl-alias-text-disabled);
+    --vl-btn-opacity-disabled: .5;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--vl-btn-gap);
+    min-width: 0;
+    height: var(--vl-btn-h);
+    padding: var(--vl-btn-py) var(--vl-btn-px);
+    border: var(--vl-btn-border-width) solid var(--vl-btn-border);
+    border-radius: var(--vl-btn-radius);
+    background: var(--vl-btn-bg);
+    color: var(--vl-btn-color);
+    box-shadow: var(--vl-btn-shadow);
+    font-family: Arial, "Microsoft YaHei", "PingFang SC", sans-serif;   /* 按钮字体族，正文用主字体令牌 */
+    font-size: var(--vl-btn-fs);
+    font-weight: var(--vl-btn-fw);
+    line-height: var(--vl-btn-lh);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color .16s ease, border-color .16s ease, color .16s ease, opacity .16s ease, transform .16s ease, box-shadow .16s ease;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .vl-btn:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+    background: var(--vl-btn-bg-hover);
+    border-color: var(--vl-btn-border-hover);
+    border-width: var(--vl-btn-border-width-hover);
+    color: var(--vl-btn-color-hover);
+    transform: translateY(var(--vl-btn-lift-hover));
+    box-shadow: var(--vl-btn-shadow-hover);
+  }
+  /* 按下态：:active 只在「指针仍在元素内」时生效 —— 鼠标按住拖出按钮，
+     Chrome 会取消 :active，样式立刻回退到常态（看起来闪一下）。
+     所以再用 JS 维护一个 [data-state="pressed"] 类（pointerdown 加、全局 pointerup 移除），
+     让「按住后无论指针在哪」都保持同一视觉。 */
+  .vl-btn:active:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])),
+  .vl-btn[data-state="pressed"]:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+    background: var(--vl-btn-bg-active);
+    border-color: var(--vl-btn-border-active);
+    border-width: var(--vl-btn-border-width-active);
+    color: var(--vl-btn-color-active);
+    transform: translateY(var(--vl-btn-lift-active));
+    box-shadow: var(--vl-btn-shadow-active);
+  }
+  /* 悬浮浮起变体：主窗口配置栏那类「彩色实色 + 悬浮上浮 + 投影」的按钮用它。
+     ⚠ 颜色由各自的语义变体（--primary / 页面自定义色）给，这里只管「浮起」这一件事。 */
+  .vl-btn--lift {
+    --vl-btn-lift-hover: -1px;
+    --vl-btn-lift-active: 0;
+    --vl-btn-shadow-hover: 0 2px 8px color-mix(in srgb, var(--vl-alias-text-default) 18%, transparent);
+  }
+  .vl-btn:focus-visible { outline: 2px solid var(--vl-alias-accent-blue); outline-offset: 1px; }
+
+  /* variant */
+  .vl-btn--primary {
+  --vl-btn-bg: var(--vl-alias-bg-brand);
+  --vl-btn-border: var(--vl-alias-bg-brand);
+  --vl-btn-color: var(--vl-alias-text-white);
+    /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
+    --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
+    --vl-btn-bg-active: var(--vl-alias-bg-brand-active);
+    --vl-btn-bg-disabled: var(--vl-alias-bg-brand);
+    --vl-btn-border-disabled: var(--vl-alias-bg-brand);
+    --vl-btn-color-disabled: var(--vl-alias-text-white);
+  }
+.vl-btn--primary:hover {
+  --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
+  --vl-btn-border-hover: var(--vl-alias-bg-brand-hover);
+}
+.vl-btn--primary:active {
+  --vl-btn-bg-active: var(--vl-alias-bg-brand-active);
+  --vl-btn-border-active: var(--vl-alias-bg-brand-active);
+}
+
+  .vl-btn--danger {
+  --vl-btn-bg: var(--vl-alias-status-error-default);
+  --vl-btn-border: var(--vl-alias-status-error-default);
+  --vl-btn-color: var(--vl-alias-text-white);
+    /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
+    --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
+    --vl-btn-bg-active: var(--vl-alias-status-error-active);
+    --vl-btn-bg-disabled: var(--vl-alias-status-error-default);
+    --vl-btn-border-disabled: var(--vl-alias-status-error-default);
+    --vl-btn-color-disabled: var(--vl-alias-text-white);
+  }
+.vl-btn--danger:hover {
+  --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
+  --vl-btn-border-hover: var(--vl-alias-status-error-hover);
+}
+.vl-btn--danger:active {
+  --vl-btn-bg-active: var(--vl-alias-status-error-active);
+  --vl-btn-border-active: var(--vl-alias-status-error-active);
+}
+
+  /* ⚠ 只声明变量：避免直接写 background/border 导致特异性冲突 */
+.vl-btn--ghost {
+  --vl-btn-bg: transparent;
+  --vl-btn-border: transparent;
+  --vl-btn-bg-hover: var(--vl-alias-bg-overlay-l1);
+  /* 按下深一档：透明底按钮若也取 tertiary 会显得很重，用 overlay-l2 更自然 */
+  --vl-btn-bg-active: var(--vl-alias-bg-overlay-l2);
+  --vl-btn-color-hover: var(--vl-alias-text-default);
+  --vl-btn-color-active: var(--vl-alias-text-default);
+}
+  /* ghost 悬浮色已在 --vl-btn-bg-hover 里声明 */
+
+/* 外观只声明变量：写属性会压死页面/皮肤设的 --vl-btn-* */
+.vl-btn--subtle {
+  --vl-btn-bg: var(--vl-alias-bg-base-secondary);
+  --vl-btn-border: transparent;
+  --vl-btn-color: var(--vl-alias-text-secondary);
+}
+.vl-btn--subtle:hover {
+  --vl-btn-color-hover: var(--vl-alias-text-default);
+  --vl-btn-bg-hover: var(--vl-alias-bg-base-tertiary);
+}
+
+  /* size */
+  /* ── 扩展变体 ───────────────────────────────────────────── */
+  /* 反色主按钮：黑白反转主按钮，高对比度场景备用 */
+  .vl-btn--invert {
+  --vl-btn-bg: var(--vl-alias-bg-invert);
+  --vl-btn-border: var(--vl-alias-bg-invert);
+  --vl-btn-color: var(--vl-alias-text-white);
+    /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
+    --vl-btn-bg-hover: var(--vl-alias-bg-invert-hover);
+    --vl-btn-bg-active: var(--vl-alias-bg-invert-active);
+    --vl-btn-bg-disabled: var(--vl-alias-bg-invert);
+    --vl-btn-border-disabled: var(--vl-alias-bg-invert);
+    --vl-btn-color-disabled: var(--vl-alias-text-white);
+  }
+  .vl-btn--invert:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-bg-invert-hover);
+  --vl-btn-border-hover: var(--vl-alias-bg-invert-hover);
+  }
+  .vl-btn--invert:active:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-active: var(--vl-alias-bg-invert-active);
+  --vl-btn-border-active: var(--vl-alias-bg-invert-active);
+  }
+  .vl-btn--invert[disabled],
+.vl-btn--invert[aria-disabled="true"] {
+  /* 禁用态：改为声明基线禁用变量，不再直接写属性 ——
+     否则页面/皮肤对 --invert 的禁用色定制会永久失效。 */
+  --vl-btn-bg-disabled: var(--vl-alias-bg-invert-disabled);
+  --vl-btn-border-disabled: transparent;
+  --vl-btn-color-disabled: var(--vl-alias-text-disabled);
+}
+
+  .vl-btn--tertiary {
+  --vl-btn-bg: transparent;
+  --vl-btn-border: transparent;
+  --vl-btn-color: var(--vl-alias-text-secondary);
+  }
+  .vl-btn--tertiary:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-bg-overlay-l1);
+  --vl-btn-color-hover: var(--vl-alias-text-default);
+  }
+  .vl-btn--warning {
+  --vl-btn-bg: var(--vl-alias-status-warning-default);
+  --vl-btn-border: var(--vl-alias-status-warning-default);
+  --vl-btn-color: var(--vl-alias-text-white);
+    /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
+    --vl-btn-bg-hover: var(--vl-alias-status-warning-hover);
+    --vl-btn-bg-active: var(--vl-alias-status-warning-active);
+    --vl-btn-bg-disabled: var(--vl-alias-status-warning-default);
+    --vl-btn-border-disabled: var(--vl-alias-status-warning-default);
+    --vl-btn-color-disabled: var(--vl-alias-text-white);
+  }
+  .vl-btn--warning:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-status-warning-surface-l3);
+  --vl-btn-border-hover: var(--vl-alias-status-warning-surface-l3);
+  }
+  /* 纯图标按钮：正方形，宽度随高度变量 */
+.vl-btn--icon {
+  --vl-btn-px: 0;
+  --vl-btn-py: 0;
+  width: var(--vl-btn-h);
+}
+
+  .vl-btn--xs { --vl-btn-h: 20px; --vl-btn-px: 6px; --vl-btn-fs: 11px; --vl-btn-radius: var(--vl-static-radius-4); }
+  .vl-btn--sm { --vl-btn-h: 24px; --vl-btn-px: 8px; --vl-btn-fs: 12px; --vl-btn-radius: var(--vl-static-radius-4); }
+  .vl-btn--lg { --vl-btn-h: 32px; --vl-btn-px: var(--vl-static-spacer-16); --vl-btn-fs: var(--vl-type-body-base-size); }
+  /* state（属性表达，不新增状态类） */
+  /* 禁用态：not-allowed 光标 + .5 透明度 */
+  .vl-btn[disabled],
+  .vl-btn[aria-disabled="true"] {
+    background: var(--vl-btn-bg-disabled);
+    border-color: var(--vl-btn-border-disabled);
+    color: var(--vl-btn-color-disabled);
+    cursor: not-allowed;
+    opacity: var(--vl-btn-opacity-disabled);
+  }
+  /* 选中态（aria-pressed=true / aria-checked=true）：用于「切换按钮」。
+     ⚠ 三项必须走变量：皮肤常需要「选中态仍透明、只提亮文字」（如女仆皮肤的切换按钮），
+        直接写属性的话皮肤只能靠类名去压，压不住就多出一块实色底。
+     变体或皮肤把 --vl-btn-*-pressed 指成自己需要的值即可。 */
+  .vl-btn[aria-pressed="true"],
+  .vl-btn[aria-checked="true"] {
+    background: var(--vl-btn-bg-pressed);
+    border-color: var(--vl-btn-border-pressed);
+    color: var(--vl-btn-color-pressed);
+  }
+  .vl-btn[data-loading="1"] { cursor: progress; opacity: .8; }
+  .vl-btn[data-loading="1"]::before {
+    content: "";
+    width: 10px; height: 10px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: vl-btn-spin .7s linear infinite;
+  }
+  @keyframes vl-btn-spin { to { transform: rotate(360deg); } }
+
+  /* ═══ 输入框 ═════════════════════════════════════════════ */
+  .vl-input {
+    --vl-input-h: 32px;
+    /* ⚠ 必须显式声明：全站没有 box-sizing 的全局 reset，
+       而页面私有类（.form-input）原本自带 border-box。
+       缺这一条会让迁移后的输入框按 content-box 计算宽度与固定高度（32px → 34px）。 */
+    box-sizing: border-box;
+    height: var(--vl-input-h);
+    padding: 0 10px;
+    border: 1px solid var(--vl-alias-border-neutral-l2);
+    border-radius: var(--vl-static-radius-6);
+    background: var(--vl-alias-bg-base-default);
+    color: var(--vl-alias-text-default);
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    transition: border-color .16s ease, background-color .16s ease;
+  }
+  .vl-input::placeholder { color: var(--vl-alias-text-tertiary); }
+  .vl-input:hover:not([disabled]) { border-color: var(--vl-alias-border-neutral-l3); }
+  .vl-input:focus { outline: none; border-color: var(--vl-alias-accent-blue); }
+  /* 禁用：整块变灰、不可交互 */
+  .vl-input[disabled] { background: var(--vl-alias-bg-base-tertiary); color: var(--vl-alias-text-disabled); cursor: not-allowed; }
+  /* 只读：外观与普通输入框一致（只读仍可聚焦、选中、复制，不是禁用）。 */
+  .vl-input[readonly] { cursor: default; }
+  .vl-input[readonly]:hover { border-color: var(--vl-alias-border-neutral-l1); }
+  .vl-input[aria-invalid="true"] { border-color: var(--vl-alias-status-error-default); }
+  .vl-input--sm { --vl-input-h: 26px; font-size: 12px; }
+  .vl-input--lg { --vl-input-h: 38px; font-size: 14px; }
+
+  /* 多行输入沿用同一套 */
+  textarea.vl-input { height: auto; min-height: 72px; padding: 8px 10px; line-height: 1.6; resize: vertical; }
+
+  /* ═══ 复选框 ═════════════════════════════════════════════ */
+  /* ── 复选框 / 单选框（自绘）────────────────────────────────
+     自绘而非原生 input：原生控件只能靠 accent-color 染色，无法做皮肤级定制
+     （选中勾形与描边需要用 ::after 绘制）。做法参考蓝本体系的自绘复选与单选。
+     ⚠ 占用提示：本组件的 ::after 被选中勾形占用，状态层（state layer）不可接入。 */
+  .vl-check,
+  .vl-radio {
+    display: inline-flex;
+    color: var(--vl-alias-text-secondary);
+    font-family: var(--vl-font-family-base);
+    font-size: 14px;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .vl-check input[type="checkbox"],
+  .vl-radio input[type="radio"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .vl-check__box,
+  .vl-radio__dot {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--vl-alias-border-neutral-l2);
+    background: var(--vl-alias-bg-base-default);
+  }
+  .vl-check__box { border-radius: var(--vl-static-radius-4); }
+  .vl-radio__dot { border-radius: 50%; }
+  .vl-check input:checked + .vl-check__box {
+    background: var(--vl-alias-bg-brand);
+    border-color: var(--vl-alias-bg-brand);
+  }
+  .vl-check input:checked + .vl-check__box::after {
+    content: "";
+    width: 8px;
+    height: 4px;
+    border-left: 2px solid var(--vl-alias-text-white);
+    border-bottom: 2px solid var(--vl-alias-text-white);
+    transform: rotate(-45deg) translate(1px, -1px);
+  }
+  .vl-radio input:checked + .vl-radio__dot { border-color: var(--vl-alias-bg-brand); }
+  .vl-radio input:checked + .vl-radio__dot::after {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--vl-alias-bg-brand);
+  }
+  .vl-check input:disabled + .vl-check__box,
+  .vl-radio input:disabled + .vl-radio__dot { opacity: .5; cursor: not-allowed; }
+  .vl-check:has(input:disabled),
+  .vl-radio:has(input:disabled) { cursor: not-allowed; color: var(--vl-alias-text-disabled); }
+  .vl-check[data-disabled="1"],
+  .vl-radio[data-disabled="1"] { cursor: default; opacity: .6; }
+  /* 悬浮 / 按下时文字变亮（取自迁移前的页面私有类，基线补齐以免状态缺失） */
+  .vl-check:hover,
+  .vl-radio:hover { color: var(--vl-alias-text-default); }
+  .vl-check:active,
+  .vl-radio:active { color: var(--vl-alias-text-default); }
+  /* 无文字标签的紧凑排版（取自迁移前的 opt-check--nolabel） */
+  .vl-check--nolabel,
+  .vl-radio--nolabel { gap: 0; }
+  /* 按下时方框描边变深 / 聚焦环（取自迁移前的页面私有类，基线补齐以免状态缺失） */
+  .vl-check:active .vl-check__box,
+  .vl-radio:active .vl-radio__dot { border-color: var(--vl-alias-border-neutral-l3); }
+  .vl-check:focus-visible,
+  .vl-radio:focus-visible { outline: 2px solid var(--vl-alias-accent-blue); outline-offset: 1px; }
+  .vl-check__text {
+    color: var(--vl-alias-text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  /* ═══ 标签 / 徽章 ════════════════════════════════════════ */
+  .vl-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border: 1px solid transparent;
+    border-radius: var(--vl-static-radius-6);
+    background: var(--vl-alias-bg-base-secondary);
+    color: var(--vl-alias-text-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: nowrap;
+  }
+  .vl-tag--brand { background: var(--vl-alias-bg-brand-popup); color: var(--vl-alias-bg-brand); }
+  .vl-tag--accent { background: var(--vl-alias-status-warning-surface-l1); color: var(--vl-alias-status-warning-default); }
+  .vl-tag--danger { background: var(--vl-alias-status-error-surface-l1); color: var(--vl-alias-status-error-default); }
+  .vl-tag--ok { background: var(--vl-alias-status-success-surface-l1); color: var(--vl-alias-status-success-default); }
+  .vl-tag--outline { background: transparent; border-color: var(--vl-alias-border-neutral-l2); }
+  .vl-tag--sm { padding: 0 5px; font-size: 11px; }
+
+  /* ═══ 布局小工具（页面私有样式迁走后复用）═══════════════ */
+  .vl-row { display: flex; align-items: center; gap: 8px; }
+  .vl-row--between { justify-content: space-between; }
+  .vl-col { display: flex; flex-direction: column; gap: 8px; }
+  .vl-spacer { flex: 1 1 auto; }
+  /* ── 提示文字 ──────────────────────────────────────────
+     用途：表单说明、区块注解、操作提示等辅助性文字。
+     形态差异靠变量表达，页面私有类只留真正不同的地方：
+       · 字号 / 颜色 / 行高 / 上下间距 —— 走变量
+       · --block  带底色的提示块
+       · --warn   警告色 */
+  .vl-hint {
+    --vl-hint-fs: 12px;
+    --vl-hint-color: var(--vl-alias-text-tertiary);
+    /* ⚠ 行高默认 inherit（不强制值）：避免统一固定行高导致内容盒位移。需要特定行高的页面类自行设 --vl-hint-lh。 */
+    --vl-hint-lh: inherit;
+    --vl-hint-mt: 0;
+    --vl-hint-mb: 0;
+    --vl-hint-pad: 0;
+    --vl-hint-bg: transparent;
+    --vl-hint-radius: 0;
+    margin-top: var(--vl-hint-mt);
+    margin-bottom: var(--vl-hint-mb);
+    padding: var(--vl-hint-pad);
+    background: var(--vl-hint-bg);
+    border-radius: var(--vl-hint-radius);
+    color: var(--vl-hint-color);
+    font-size: var(--vl-hint-fs);
+    line-height: var(--vl-hint-lh);
+  }
+  /* 带底色的提示块 */
+  .vl-hint--block {
+    --vl-hint-pad: 8px 10px;
+    --vl-hint-radius: var(--vl-static-radius-6);
+    --vl-hint-bg: var(--vl-alias-status-error-surface-l1);
+    --vl-hint-color: var(--vl-alias-text-secondary);
+    --vl-hint-mb: 8px;
+  }
+  /* 警告色提示 */
+  .vl-hint--warn { --vl-hint-color: var(--vl-alias-status-warning-default); }
+  .vl-path { font-family: var(--vl-font-family-mono); font-size: 11.5px; color: var(--vl-alias-text-secondary); word-break: break-all; }
+
+  /* ── 工具栏 ────────────────────────────────────────────
+     用途：一行里并排放置按钮 / 输入框 / 说明的操作区。 */
+  .vl-toolbar {
+    --vl-tb-gap: 8px;
+    --vl-tb-justify: flex-start;
+    --vl-tb-align: center;
+    --vl-tb-wrap: wrap;
+    display: flex;
+    align-items: var(--vl-tb-align);
+    justify-content: var(--vl-tb-justify);
+    gap: var(--vl-tb-gap);
+    flex-wrap: var(--vl-tb-wrap);
+  }
+  /* 右对齐（弹窗底部、引导页底部） */
+  .vl-toolbar--end { --vl-tb-justify: flex-end; }
+  /* 不换行（画布工具条的单行模式） */
+  .vl-toolbar--nowrap { --vl-tb-wrap: nowrap; }
+
+  /* ── 纯文字标题 ────────────────────────────────────────
+     用途：页面级标题、区块小标题。
+     与 .vl-section-head 的分工：那个是带底色的整条区块头，这个是纯文字标题。
+     ⚠ 不设 margin 与 line-height：这两项各页差异大，交给页面类控制。 */
+  .vl-title {
+    --vl-title-fs: 15px;
+    --vl-title-fw: 600;
+    --vl-title-color: var(--vl-alias-text-default);
+    color: var(--vl-title-color);
+    font-size: var(--vl-title-fs);
+    font-weight: var(--vl-title-fw);
+  }
+  .vl-title--sm { --vl-title-fs: 14px; }
+  .vl-title--lg { --vl-title-fs: 16px; }
+
+  /* ── 计数徽章 ──────────────────────────────────────────
+     用途：状态栏任务数、分组标题右侧的条目数等。
+     · 默认：小圆角徽章（有底色）
+     · --plain：纯文字计数（无底色，随父级排版） */
+  .vl-count {
+    --vl-count-minw: 15px;
+    --vl-count-h: 15px;
+    --vl-count-pad: 0 4px;
+    --vl-count-radius: 8px;
+    --vl-count-bg: var(--vl-alias-bg-overlay-l2);
+    --vl-count-color: var(--vl-alias-text-secondary);
+    --vl-count-fs: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--vl-count-minw);
+    height: var(--vl-count-h);
+    padding: var(--vl-count-pad);
+    border-radius: var(--vl-count-radius);
+    background: var(--vl-count-bg);
+    color: var(--vl-count-color);
+    font-size: var(--vl-count-fs);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .vl-count--plain {
+    --vl-count-bg: transparent;
+    --vl-count-color: var(--vl-alias-text-tertiary);
+    display: inline;
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    border-radius: 0;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   区块头 / 标题行
+
+   收敛为可覆盖变量，皮肤只需设变量即可覆盖所有页面。
+   变量兜底到 alias 层。
+   ───────────────────────────────────────────────────────────── */
+@layer components {
+  .vl-section-head {
+    --vl-sh-bg: var(--vl-alias-bg-overlay-l1);
+    --vl-sh-color: var(--vl-alias-text-default);
+    --vl-sh-border: var(--vl-alias-border-neutral-l2);
+    --vl-sh-pad-y: 8px;
+    --vl-sh-pad-x: 10px;
+    --vl-sh-radius: 0;
+    --vl-sh-weight: var(--vl-font-font-weight-strong);
+    /* 下边框：区块头分隔线 */
+    display: block;
+    padding: var(--vl-sh-pad-y) var(--vl-sh-pad-x);
+    background: var(--vl-sh-bg);
+    color: var(--vl-sh-color);
+    border-bottom: 1px solid var(--vl-sh-border);
+    border-radius: var(--vl-sh-radius);
+    font-size: var(--vl-type-body-sm-size);
+    font-weight: var(--vl-sh-weight);
+  }
+  /* 无分隔线的区块头：用于「分组小标题」紧贴控件的场合。
+     ⚠ 使用 border-bottom: 0 保证层序覆盖优先级。 */
+  .vl-section-head--no-line { border-bottom: 0; }
+
+  /* 可折叠标题行（点击展开/收起） */
+  .vl-section-head--interactive {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    user-select: none;
+    --vl-sh-pad-y: 7px;
+  }
+}
+
+@layer components {
+  /* ── 状态层：统一的交互反馈叠加 ──
+     目的：交互反馈由一处统一产出，新组件加进 :is() 列表即自动获得 hover / focus / pressed，
+           不必为每个变体各配一套状态色，也不必靠提高特异性去和页面规则竞争。
+     载体用 ::after（叠一层 currentColor，z-index:-1 位于文字之下、背景之上），
+           而不是 background-image，避免覆盖皮肤背景图。
+     ⚠ 接入前提：该组件的 ::after 必须未被自身规则占用。
+     分工（与「每态一色」并行，不替代）：
+       · 实心色块（primary / danger / 选中态）：仍用每态一色，语义更强；
+       · 表面/透明类（可折叠标题行、后续接入的 tag / check）：用本状态层。
+     变量：--vl-static-state-hover / -focus / -pressed（静态层令牌，可被皮肤覆盖）。 */
+  :is(.vl-section-head--interactive) {
+    position: relative;
+    isolation: isolate;
+  }
+  :is(.vl-section-head--interactive)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s ease;
+  }
+  :is(.vl-section-head--interactive):hover::after {
+    opacity: var(--vl-static-state-hover);
+  }
+  :is(.vl-section-head--interactive):focus-visible::after {
+    opacity: var(--vl-static-state-focus);
+  }
+  :is(.vl-section-head--interactive):active::after {
+    opacity: var(--vl-static-state-pressed);
+  }
+}
+
+@layer components {
+  /* ── 切换按钮（tab）────────────────────────────────────────────
+     状态与装饰全部走变量：皮肤设一次即对所有页面的 tab 生效，无需逐类名覆盖。
+     页面私有类只写与基线不同的差异（尺寸、圆角、徽章等），状态一律由本组件提供。
+     变量族：
+       常态/悬浮/按下  → --vl-tab-bg / -color / -border 及其 -hover / -active 变体
+       选中态        → --vl-tab-bg-on / -color-on / -border-on 及其 -hover / -active 变体
+       装饰          → --vl-tab-underline-on（选中态下划线）、--vl-tab-underline-h、--vl-tab-underline-w
+     下划线由本组件绘制（::after），皮肤只需设颜色 —— 避免每个皮肤各写一份伪元素规则。 */
+  .vl-tab {
+    /* 尺寸档：默认 34px 高 / 12px 内距 / 16px 字号。
+       主窗口那类紧凑切换按钮（64px 行高里放 20~24px）用页面类把这几个变量改小即可。 */
+    --vl-tab-h: 34px;
+    --vl-tab-px: 12px;
+    --vl-tab-fs: 16px;
+    --vl-tab-gap: 6px;
+    --vl-tab-radius: var(--vl-static-radius-6);
+    --vl-tab-fw: normal;
+    --vl-tab-bg: transparent;
+    --vl-tab-color: var(--vl-alias-text-secondary);
+    --vl-tab-border: var(--vl-alias-border-neutral-l2);
+    --vl-tab-bg-hover: var(--vl-alias-bg-overlay-l1);
+    --vl-tab-color-hover: var(--vl-alias-text-default-hover);
+    --vl-tab-border-hover: var(--vl-tab-border);
+    --vl-tab-bg-active: var(--vl-alias-bg-base-tertiary);
+    --vl-tab-bg-on: var(--vl-alias-brand-500);
+    --vl-tab-color-on: var(--vl-alias-text-onaccent);
+    --vl-tab-border-on: var(--vl-alias-brand-500);
+    --vl-tab-bg-on-hover: var(--vl-alias-brand-600);
+    --vl-tab-border-on-hover: var(--vl-alias-brand-600);
+    --vl-tab-bg-on-active: var(--vl-alias-bg-brand-active);
+    --vl-tab-underline-on: transparent;
+    --vl-tab-underline-h: 2px;
+    --vl-tab-underline-w: 60%;
+    --vl-tab-underline-radius: 0;
+    --vl-tab-underline-glow: none;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--vl-tab-gap);
+    height: var(--vl-tab-h);
+    padding: 0 var(--vl-tab-px);
+    border: 1px solid var(--vl-tab-border);
+    border-radius: var(--vl-tab-radius);
+    background: var(--vl-tab-bg);
+    color: var(--vl-tab-color);
+    font-family: var(--vl-font-family-base);
+    font-size: var(--vl-tab-fs);
+    font-weight: var(--vl-tab-fw);
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+  }
+  .vl-tab:hover { background: var(--vl-tab-bg-hover); color: var(--vl-tab-color-hover); border-color: var(--vl-tab-border-hover); }
+  .vl-tab:active { background: var(--vl-tab-bg-active); }
+  /* 选中态：同时支持 aria-selected 与 aria-pressed */
+  .vl-tab[aria-selected="true"],
+  .vl-tab[aria-pressed="true"] {
+    background: var(--vl-tab-bg-on);
+    color: var(--vl-tab-color-on);
+    border-color: var(--vl-tab-border-on);
+  }
+  .vl-tab[aria-selected="true"]:hover,
+  .vl-tab[aria-pressed="true"]:hover {
+    background: var(--vl-tab-bg-on-hover);
+    border-color: var(--vl-tab-border-on-hover);
+  }
+  .vl-tab[aria-selected="true"]:active,
+  .vl-tab[aria-pressed="true"]:active {
+    background: var(--vl-tab-bg-on-active);
+    border-color: var(--vl-tab-bg-on-active);
+  }
+  .vl-tab:focus-visible { outline: 2px solid var(--vl-alias-accent-blue); outline-offset: 1px; }
+  /* 选中态下划线：皮肤设 --vl-tab-underline-on 即可，全站 tab 统一生效 */
+  .vl-tab[aria-selected="true"]::after,
+  .vl-tab[aria-pressed="true"]::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    width: var(--vl-tab-underline-w);
+    height: var(--vl-tab-underline-h);
+    background: var(--vl-tab-underline-on);
+    border-radius: var(--vl-tab-underline-radius);
+    box-shadow: var(--vl-tab-underline-glow);
+    pointer-events: none;
+  }
+
+  /* ── 下拉框 ───────────────────────────────────────────────
+     参考蓝本体系的下拉框与包装容器：本体负责外观与状态，
+     wrap 负责定位下拉箭头图标（原生 select 的箭头无法用 appearance:none 之外的可靠方式替换）。 */
+  .vl-select {
+    width: auto;
+    height: var(--vl-input-h, 32px);
+    padding: 0 var(--vl-static-spacer-32) 0 var(--vl-static-spacer-12);
+    border: 1px solid var(--vl-alias-border-neutral-l2);
+    border-radius: var(--vl-static-radius-6);
+    background: var(--vl-alias-bg-base-default);
+    color: var(--vl-alias-text-default);
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  .vl-select:hover:not([disabled]) { border-color: var(--vl-alias-border-neutral-l3); }
+  .vl-select:focus { outline: none; border-color: var(--vl-alias-accent-blue); }
+  .vl-select[disabled] {
+    background: var(--vl-alias-bg-base-tertiary);
+    color: var(--vl-alias-text-disabled);
+    cursor: default;
+  }
+  /* ⚠ 默认按内容宽度（width: auto）：避免 flex 项抢占整行空间导致同行控件挤压换行。需要占满一行的表单字段用 --block 变体。 */
+  .vl-select-wrap { position: relative; width: auto; display: inline-block; }
+  .vl-select-wrap--block { width: 100%; }
+  /* 需要占满一行的表单字段用此变体（默认按内容宽度，便于放在 flex 行内） */
+  .vl-select--block { width: 100%; }
+  .vl-select-wrap .vl-select { padding-right: var(--vl-static-spacer-32); }
+  .vl-select__icon {
+    position: absolute;
+    right: var(--vl-static-spacer-12);
+    top: 50%;
+    transform: translateY(-50%);
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+  }
+
+  /* ── 变体补全（取自成熟体系的同类变体，语义相同时不重复添加）──
+     vl-btn 原有：primary / ghost / danger / subtle；补：secondary / brand / link / danger-subtle / danger-strong
+     ⚠ primary 语义保持「品牌色主按钮」（成熟体系用反色主按钮，语义不同，此处按本页现状保留） */
+  .vl-btn--secondary {
+  --vl-btn-bg: var(--vl-alias-bg-overlay-l1);
+  --vl-btn-color: var(--vl-alias-text-default);
+  --vl-btn-border: var(--vl-alias-border-neutral-l2);
+  }
+  .vl-btn--secondary:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-bg-overlay-l2);
+  --vl-btn-border-hover: var(--vl-alias-border-neutral-l3);
+  }
+  .vl-btn--secondary:active:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-active: var(--vl-alias-bg-overlay-l3);
+  }
+  .vl-btn--brand {
+  --vl-btn-bg: var(--vl-alias-bg-brand);
+  --vl-btn-border: var(--vl-alias-bg-brand);
+  --vl-btn-color: var(--vl-alias-text-white);
+  }
+  .vl-btn--brand:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
+  --vl-btn-border-hover: var(--vl-alias-bg-brand-hover);
+  }
+  .vl-btn--brand:active:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-active: var(--vl-alias-bg-brand-active);
+  --vl-btn-border-active: var(--vl-alias-bg-brand-active);
+  }
+  .vl-btn--link {
+  --vl-btn-bg: transparent;
+  --vl-btn-border: transparent;
+  --vl-btn-color: var(--vl-alias-accent-blue);
+    --vl-btn-px: 0;
+  }
+  .vl-btn--link:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-color-hover: var(--vl-alias-accent-blue);
+    text-decoration: underline;
+  }
+  .vl-btn--danger-subtle {
+  --vl-btn-bg: var(--vl-alias-status-error-surface-l2);
+  --vl-btn-border: transparent;
+  --vl-btn-color: var(--vl-alias-status-error-default);
+  }
+  .vl-btn--danger-subtle:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-status-error-surface-l3);
+  }
+  .vl-btn--danger-strong {
+  --vl-btn-bg: var(--vl-alias-status-error-default);
+  --vl-btn-border: var(--vl-alias-status-error-default);
+  --vl-btn-color: var(--vl-alias-text-white);
+  }
+  .vl-btn--danger-strong:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
+  --vl-btn-border-hover: var(--vl-alias-status-error-hover);
+  }
+  .vl-btn--danger-strong:active:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
+  --vl-btn-bg-active: var(--vl-alias-status-error-active);
+  --vl-btn-border-active: var(--vl-alias-status-error-active);
+  }
+  .vl-btn .icon {
+    display: inline-block;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+  }
+  .vl-btn .icon--12 { width: 12px; height: 12px; }
+  .vl-btn .icon--14 { width: 14px; height: 14px; }
+  .vl-btn .icon--20 { width: 20px; height: 20px; }
+  .vl-btn .icon--24 { width: 24px; height: 24px; }
+
+  /* vl-tag 补状态色变体（原缺 warning） */
+  .vl-tag--warning {
+    background: var(--vl-alias-status-warning-surface-l1);
+    color: var(--vl-alias-status-warning-default);
+  }
+  /* 与 --ok 同义（蓝本命名为 --success，两个都留以便按蓝本取用） */
+  .vl-tag--success { background: var(--vl-alias-status-success-surface-l1); color: var(--vl-alias-status-success-default); }
+
+  /* 小号复选/单选（间距与字号小一档，方框尺寸不变） */
+  .vl-check--sm,
+  .vl-radio--sm { gap: 5px; font-size: var(--vl-type-body-sm-size); }
+  /* 悬浮时方框描边转品牌色（取自成熟体系同类实现） */
+  .vl-check:hover .vl-check__box,
+  .vl-radio:hover .vl-radio__dot { border-color: var(--vl-alias-brand-500); }
+
+  /* 下拉箭头：用 wrap 容器的 ::after 画，页面只需包一层 wrap，不必额外插图标元素 */
+  .vl-select-wrap::after {
+    content: "";
+    position: absolute;
+    right: var(--vl-static-spacer-12);
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    margin-top: -4px;
+    border-right: 1.5px solid var(--vl-alias-text-secondary);
+    border-bottom: 1.5px solid var(--vl-alias-text-secondary);
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+
+  /* ── 可选列表项（vl-option）────────────────────────────────
+     定位：设置页导航项、主题项等「可点选的列表项」的共同基线。
+     形态（内距 / 边框 / 圆角 / 字号 / 内部结构）由页面私有类给；
+     状态色与装饰由本组件给，且全部走变量 → 皮肤将来只需设一条 .vl-option
+     即可覆盖全站同类项，不必逐个页面类名。
+     两种典型形态共用同一套状态：
+       · 填充型（导航项）：选中 = 品牌色底 + 反色文字
+       · 描边型（主题项）：选中 = 品牌色描边 + 外发光（底色保持不变）
+     选中态支持属性写法（aria-selected / aria-checked）与状态类（is-active）；
+     属性优先（状态属性化规范），状态类仅作兼容。
+     变量：常态 3 / 悬浮 3 / 选中 4 / 按下 1 / 聚焦 1 */
+  .vl-option {
+    --vl-option-bg: transparent;
+    --vl-option-color: var(--vl-alias-text-secondary);
+    --vl-option-border-color: transparent;
+    /* 边框宽度默认 0（= 无边框）。⚠ 显式消除 button 的 UA 默认边框。
+       需要描边的形态（主题项）改用 box-shadow 外发光，或把本变量设为 1px。 */
+    --vl-option-border-width: 0;
+    --vl-option-bg-hover: var(--vl-alias-bg-overlay-l1);
+    --vl-option-color-hover: var(--vl-alias-text-default);
+    --vl-option-border-hover: transparent;
+    --vl-option-bg-active: var(--vl-alias-bg-base-tertiary);
+    --vl-option-color-active: var(--vl-alias-text-default);
+    --vl-option-bg-selected: var(--vl-alias-bg-brand);
+    --vl-option-color-selected: var(--vl-alias-text-onaccent);
+    --vl-option-border-selected: var(--vl-option-bg-selected);
+    --vl-option-bg-selected-active: var(--vl-option-bg-selected);
+    --vl-option-shadow-selected: none;
+    --vl-option-focus-ring: 2px solid var(--vl-alias-accent-blue);
+    appearance: none;
+    cursor: pointer;
+    text-align: left;
+    font-family: inherit;
+    background: var(--vl-option-bg);
+    color: var(--vl-option-color);
+    border: var(--vl-option-border-width) solid var(--vl-option-border-color);
+  }
+  .vl-option:hover {
+    background: var(--vl-option-bg-hover);
+    color: var(--vl-option-color-hover);
+    border-color: var(--vl-option-border-hover);
+  }
+  .vl-option:active {
+    background: var(--vl-option-bg-active);
+    color: var(--vl-option-color-active);
+  }
+  .vl-option[aria-selected="true"],
+  .vl-option[aria-checked="true"] {
+    background: var(--vl-option-bg-selected);
+    color: var(--vl-option-color-selected);
+    border-color: var(--vl-option-border-selected);
+    box-shadow: var(--vl-option-shadow-selected);
+  }
+  /* 选中态再按下：颜色更深一档。默认与选中态同色；需要更深时由页面类覆盖
+     （导航项原本是品牌色 active 档，描边型则保持选中态底色不变）。 */
+  .vl-option[aria-selected="true"]:active,
+  .vl-option[aria-checked="true"]:active {
+    background: var(--vl-option-bg-selected-active);
+  }
+  .vl-option:focus-visible {
+    outline: var(--vl-option-focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* ── 通用组件族 ────────────────────────────────────────── */
+.vl-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vl-static-spacer-6);
+  padding: var(--vl-static-spacer-6) var(--vl-static-spacer-8);
+  background: var(--vl-alias-bg-tooltip);
+  color: var(--vl-alias-text-default);
+  border: 1px solid var(--vl-alias-border-neutral-l2);
+  border-radius: var(--vl-static-radius-8);
+  font-size: var(--vl-type-body-sm-size);
+  line-height: var(--vl-type-body-sm-line-height);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--vl-alias-text-default) 16%, transparent);
+}
+
+.vl-popover {
+  background: var(--vl-alias-bg-base-default);
+  border: 1px solid var(--vl-alias-border-neutral-l2);
+  border-radius: var(--vl-static-radius-12);
+  padding: var(--vl-static-spacer-8);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--vl-alias-text-default) 16%, transparent);
+}
+
+.vl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--vl-static-spacer-40) var(--vl-static-spacer-24);
+  color: var(--vl-alias-text-tertiary);
+  text-align: center;
+  border: 1px dashed var(--vl-alias-border-neutral-l1);
+  border-radius: var(--vl-static-radius-12);
+}
+
+.vl-empty__icon {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--vl-alias-border-neutral-l1);
+  margin-bottom: var(--vl-static-spacer-12);
+  color: var(--vl-alias-icon-secondary);
+  border-radius: var(--vl-static-radius-8);
+}
+
+.vl-empty__title {
+  color: var(--vl-alias-text-default);
+  font-size: var(--vl-type-body-base-size);
+  font-weight: var(--vl-font-font-weight-medium, 500);
+  margin-bottom: var(--vl-static-spacer-4);
+}
+
+.vl-empty__desc {
+  font-size: var(--vl-type-body-sm-size);
+}
+
+.vl-code {
+  background: var(--vl-alias-bg-overlay-l1);
+  border: 1px solid var(--vl-alias-border-neutral-l1);
+  border-radius: var(--vl-static-radius-8);
+  padding: var(--vl-static-spacer-12) var(--vl-static-spacer-16);
+  color: var(--vl-alias-text-default);
+  font-family: var(--vl-type-code-editor-family);
+  font-size: var(--vl-type-code-editor-size);
+  line-height: var(--vl-type-code-editor-line-height);
+  white-space: pre;
+  overflow: auto;
+}
+
+.vl-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--vl-static-spacer-6);
+  height: 20px;
+  background: transparent;
+  border: 1px solid var(--vl-alias-border-neutral-l1);
+  border-radius: var(--vl-static-radius-8);
+  box-shadow: none;
+  font-family: var(--vl-type-body-md-family);
+  font-size: var(--vl-type-body-md-size);
+  font-weight: var(--vl-font-font-weight-default, 400);
+  font-variant-numeric: normal;
+  font-feature-settings: normal;
+  letter-spacing: var(--vl-type-body-md-tracking);
+  color: var(--vl-alias-text-secondary);
+}
+
+/* ── Alert ─────────────────────────────────────────────────── */
+/* ===== Notification / Toast ===== */
+    .vl-notif {
+      display: flex; align-items: flex-start;
+      gap: var(--vl-static-spacer-8);
+      width: 100%; max-width: 560px;
+      padding: var(--vl-static-spacer-8) var(--vl-static-spacer-12);
+      border: 1px solid var(--vl-alias-border-neutral-l1);
+      background: var(--vl-alias-bg-base-secondary);
+      border-radius: var(--vl-static-radius-8);
+      color: var(--vl-alias-text-default);
+      font-family: var(--vl-type-body-md-family);
+      font-size: var(--vl-type-body-md-size);
+      line-height: var(--vl-type-body-md-line-height);
+      letter-spacing: var(--vl-type-body-md-tracking);
+      box-shadow: none;
+    }
+
+    .vl-notif__icon { flex: 0 0 16px; width: 16px; height: 16px; margin-top: var(--vl-static-spacer-2); color: var(--vl-alias-icon-default); display: inline-flex; align-items: center; justify-content: center; }
+
+    .vl-notif__body { flex: 1; min-width: 0; }
+
+    .vl-notif__title { font-family: var(--vl-type-body-md-strong-family); font-size: var(--vl-type-body-md-strong-size); line-height: var(--vl-type-body-md-strong-line-height); font-weight: var(--vl-type-body-md-strong-weight); letter-spacing: var(--vl-type-body-md-strong-tracking); color: var(--vl-alias-text-default); }
+
+    .vl-notif__text { flex: 1; color: var(--vl-alias-text-default); }
+
+    .vl-notif__desc { margin-top: var(--vl-static-spacer-2); color: var(--vl-alias-text-secondary); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); }
+
+    .vl-notif__actions { display: inline-flex; align-items: center; gap: var(--vl-static-spacer-8); margin-top: var(--vl-static-spacer-8); }
+
+    .vl-notif__close { flex-shrink: 0; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; cursor: pointer; color: var(--vl-alias-icon-secondary); border-radius: var(--vl-static-radius-8); }
+
+    .vl-notif__close .icon { width: 14px; height: 14px; }
+
+    .vl-notif__close:hover { background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-icon-default); }
+
+    .vl-notif--simple { align-items: center; }
+
+    .vl-notif--error { background: var(--vl-alias-status-error-surface-l1); border-color: var(--vl-alias-status-error-surface-l2); }
+
+    .vl-notif--error .vl-notif__icon { color: var(--vl-alias-status-error-default); }
+
+    .vl-notif--warning { background: var(--vl-alias-status-warning-surface-l1); border-color: var(--vl-alias-status-warning-surface-l2); }
+
+    .vl-notif--warning .vl-notif__icon { color: var(--vl-alias-status-warning-default); }
+
+    .vl-notif--alert { background: var(--vl-alias-status-alert-surface-l1); border-color: var(--vl-alias-status-alert-surface-l2); }
+
+    .vl-notif--alert .vl-notif__icon { color: var(--vl-alias-status-alert-default); }
+
+    .vl-notif--info { background: var(--vl-alias-status-primary-surface-l1); border-color: var(--vl-alias-status-primary-surface-l2); }
+
+    .vl-notif--info .vl-notif__icon { color: var(--vl-alias-status-primary-default); }
+
+    .vl-notif--success { background: var(--vl-alias-status-success-surface-l1); border-color: var(--vl-alias-status-success-surface-l2); }
+
+    .vl-notif--success .vl-notif__icon { color: var(--vl-alias-status-success-default); }
+
+    /* ===== Alert / Banner ===== */
+    .vl-alert {
+      display: flex; align-items: flex-start;
+      gap: var(--vl-static-spacer-12);
+      padding: var(--vl-static-spacer-12) var(--vl-static-spacer-16);
+      background: var(--vl-alias-bg-base-secondary);
+      border: 1px solid var(--vl-alias-border-neutral-l1);
+      border-radius: var(--vl-static-radius-8);
+      color: var(--vl-alias-text-default);
+      font-family: var(--vl-type-body-md-family);
+      font-size: var(--vl-type-body-md-size);
+      line-height: var(--vl-type-body-md-line-height);
+      letter-spacing: var(--vl-type-body-md-tracking);
+    }
+
+    .vl-alert__icon { flex: 0 0 16px; width: 16px; height: 16px; margin-top: var(--vl-static-spacer-2); color: var(--vl-alias-icon-default); display: inline-flex; align-items: center; justify-content: center; }
+
+    .vl-notif__icon .icon, .vl-alert__icon .icon { width: 16px; height: 16px; display: block; }
+
+    .vl-alert--success .vl-alert__icon { color: var(--vl-alias-status-success-default); }
+
+    .vl-alert--warning .vl-alert__icon { color: var(--vl-alias-status-warning-default); }
+
+    .vl-alert--danger .vl-alert__icon { color: var(--vl-alias-status-error-default); }
+
+    .vl-alert--info .vl-alert__icon { color: var(--vl-alias-status-primary-default); }
+
+    .vl-alert__title { font-family: var(--vl-type-body-md-strong-family); font-size: var(--vl-type-body-md-strong-size); line-height: var(--vl-type-body-md-strong-line-height); font-weight: var(--vl-type-body-md-strong-weight); letter-spacing: var(--vl-type-body-md-strong-tracking); margin-bottom: var(--vl-static-spacer-4); }
+
+    .vl-alert__desc { color: var(--vl-alias-text-secondary); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); }
+
+/* ── Avatar ────────────────────────────────────────────────── */
+/* ===== Avatar ===== */
+    .vl-avatar {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 32px; height: 32px; border-radius: var(--vl-static-radius-full);
+      background: var(--vl-alias-bg-overlay-l3);
+      color: var(--vl-alias-text-default);
+      font-family: var(--vl-type-body-base-strong-family);
+      font-size: var(--vl-type-body-base-strong-size);
+      font-weight: var(--vl-type-body-base-strong-weight);
+      line-height: var(--vl-type-body-base-strong-line-height);
+      flex-shrink: 0;
+    }
+
+    .vl-avatar--sm { width: 24px; height: 24px; font-size: var(--vl-type-body-sm-size); }
+
+    .vl-avatar--lg { width: 40px; height: 40px; }
+
+/* ── Breadcrumb ────────────────────────────────────────────── */
+/* ===== Breadcrumb ===== */
+    .vl-breadcrumb { display: flex; align-items: center; gap: var(--vl-static-spacer-8); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); color: var(--vl-alias-text-tertiary); }
+
+    .vl-breadcrumb a { display: inline-flex; align-items: center; color: var(--vl-alias-text-tertiary); }
+
+    .vl-breadcrumb a:hover { color: var(--vl-alias-text-default); }
+
+    .vl-breadcrumb__sep { color: var(--vl-alias-text-tertiary); }
+
+    .vl-breadcrumb__current { color: var(--vl-alias-text-default); }
+
+    .vl-dialog { background: var(--vl-alias-bg-base-default); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-12); width: 100%; max-width: 520px; overflow: hidden; color: var(--vl-alias-text-default); box-shadow: 0 24px 64px color-mix(in srgb, var(--vl-alias-text-default) 14%, transparent), 0 4px 16px color-mix(in srgb, var(--vl-alias-text-default) 8%, transparent); }
+
+    .vl-dialog--form { max-width: 560px; }
+
+    .vl-dialog__head { padding: var(--vl-static-spacer-16) var(--vl-static-spacer-20); display: flex; align-items: center; justify-content: space-between; border-bottom: 0; }
+
+    .vl-dialog__title { font-size: var(--vl-type-heading-sm-size); line-height: var(--vl-type-heading-sm-line-height); font-weight: var(--vl-type-heading-sm-weight); color: var(--vl-alias-text-default); }
+
+    .vl-dialog__close { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; color: var(--vl-alias-icon-secondary); cursor: pointer; border-radius: var(--vl-static-radius-8); }
+
+    .vl-dialog__close:hover { background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-icon-default); }
+
+    .vl-dialog__body { padding: var(--vl-static-spacer-16) var(--vl-static-spacer-20); color: var(--vl-alias-text-secondary); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); }
+
+    .vl-dialog__foot { padding: var(--vl-static-spacer-12) var(--vl-static-spacer-20); display: flex; justify-content: flex-end; gap: var(--vl-static-spacer-8); border-top: 0; }
+
+    .vl-drawer { background: var(--vl-alias-bg-base-default); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-12); width: 100%; max-width: 360px; display: flex; flex-direction: column; box-shadow: 0 24px 64px color-mix(in srgb, var(--vl-alias-text-default) 14%, transparent), 0 4px 16px color-mix(in srgb, var(--vl-alias-text-default) 8%, transparent); }
+
+    .vl-drawer__head { padding: var(--vl-static-spacer-16) var(--vl-static-spacer-20); display: flex; justify-content: space-between; align-items: center; border-bottom: 0; }
+
+    .vl-drawer__body { padding: var(--vl-static-spacer-16) var(--vl-static-spacer-20); flex: 1; }
+
+    .dialog-form .vl-input,
+    .dialog-form .vl-select,
+    .dialog-form .vl-textarea { background: var(--vl-alias-bg-base-default); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); letter-spacing: var(--vl-type-body-base-tracking); }
+
+    .dialog-form .vl-input:focus-within,
+    .dialog-form .vl-select:focus,
+    .dialog-form .vl-textarea:focus { background: var(--vl-alias-bg-base-default); }
+
+    .dialog-form .vl-textarea { min-height: 72px; resize: none; }
+
+    .vl-search { position: relative; }
+
+    .vl-textarea { width: 100%; min-height: 96px; padding: var(--vl-static-spacer-8) var(--vl-static-spacer-12); background: var(--vl-alias-bg-base-default); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-8); color: var(--vl-alias-text-default); font-family: var(--vl-type-body-base-family); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); resize: none; }
+
+    .vl-textarea:focus { outline: none; border-color: var(--vl-alias-border-contrast); background: var(--vl-alias-bg-base-default); }
+
+    .vl-textarea[data-state="error"] { border-color: var(--vl-alias-status-error-default); }
+
+    .vl-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 4px; background: var(--vl-alias-bg-overlay-l3); border-radius: var(--vl-static-radius-full); outline: none; }
+
+    .vl-slider--progress { background: var(--vl-alias-bg-overlay-l3); }
+
+    .vl-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: var(--vl-static-radius-full); background: var(--vl-alias-bg-base-default); border: 1px solid var(--vl-alias-border-neutral-l3); box-shadow: none; cursor: pointer; }
+
+    .vl-slider::-moz-range-track { height: 4px; background: var(--vl-alias-bg-overlay-l3); border-radius: var(--vl-static-radius-full); }
+
+    .vl-slider--progress::-moz-range-progress { height: 4px; background: var(--vl-alias-bg-brand); border-radius: var(--vl-static-radius-full); }
+
+    .vl-slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: var(--vl-static-radius-full); background: var(--vl-alias-bg-base-default); border: 1px solid var(--vl-alias-border-neutral-l3); box-shadow: none; cursor: pointer; }
+
+    .vl-switch { position: relative; display: inline-flex; width: 32px; height: 18px; background: var(--vl-alias-bg-overlay-l3); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-full); cursor: pointer; transition: background .15s, border-color .15s; }
+
+    .vl-switch input { display: none; }
+
+    .vl-switch__thumb { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; background: var(--vl-alias-bg-base-default); border-radius: var(--vl-static-radius-full); transition: left .15s, background .15s; }
+
+    .vl-switch input:checked ~ .vl-switch__thumb { left: 16px; background: var(--vl-alias-icon-onbrand); }
+
+    .vl-switch:has(input:checked) { background: var(--vl-alias-bg-brand); border-color: var(--vl-alias-bg-brand); }
+
+    .vl-date-input { position: relative; }
+
+    .vl-date-input input { padding-right: var(--vl-static-spacer-32); }
+
+    .vl-date-input input::-webkit-calendar-picker-indicator { opacity: 0; cursor: pointer; }
+
+    .vl-date-input .icon-img { position: absolute; top: 50%; right: var(--vl-static-spacer-12); transform: translateY(-50%); color: var(--vl-alias-icon-secondary); pointer-events: none; }
+
+/* ── Menu ──────────────────────────────────────────────────── */
+/* ===== Menu ===== */
+    .vl-menu { display: flex; flex-direction: column; gap: var(--vl-static-spacer-2); background: var(--vl-alias-bg-menu); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-12); padding: var(--vl-static-spacer-8); min-width: 180px; color: var(--vl-alias-text-default); box-shadow: 0 12px 32px color-mix(in srgb, var(--vl-alias-text-default) 12%, transparent), 0 2px 8px color-mix(in srgb, var(--vl-alias-text-default) 8%, transparent); }
+
+    .vl-menu__item { display: flex; align-items: center; gap: var(--vl-static-spacer-8); min-height: 32px; padding: var(--vl-static-spacer-6) var(--vl-static-spacer-8); border-radius: var(--vl-static-radius-8); color: var(--vl-alias-text-default); font-family: var(--vl-type-body-base-family); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); font-weight: var(--vl-type-body-base-weight); cursor: pointer; }
+
+    .vl-menu__item .icon { color: var(--vl-alias-icon-secondary); }
+
+    .vl-menu__icon { width: 16px; height: 16px; flex: 0 0 auto; object-fit: contain; }
+
+    .vl-menu__item:hover { background: var(--vl-alias-bg-overlay-l2); }
+
+    .vl-menu__item--danger { color: var(--vl-alias-status-error-default); }
+
+    .vl-menu__item--danger .icon,
+    .vl-menu__item--danger .vl-menu__icon { color: var(--vl-alias-status-error-default); }
+
+    .vl-menu__divider { height: 1px; background: var(--vl-alias-border-neutral-l1); margin: var(--vl-static-spacer-4) 0; }
+
+    .vl-menu__shortcut { margin-left: auto; color: var(--vl-alias-text-tertiary); font-family: var(--vl-type-body-md-family); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); font-weight: var(--vl-type-body-md-weight); font-variant-numeric: normal; font-feature-settings: normal; }
+
+    .vl-menu__group-label { padding: var(--vl-static-spacer-8); color: var(--vl-alias-text-tertiary); font-family: var(--vl-type-body-md-family); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); font-weight: var(--vl-type-body-md-weight); letter-spacing: var(--vl-type-body-md-tracking); text-transform: uppercase; }
+
+    .vl-popover .vl-menu { border: 0; padding: 0; box-shadow: none; }
+
+/* ── Pagination ────────────────────────────────────────────── */
+/* ===== Pagination ===== */
+    .vl-pagination { display: inline-flex; gap: var(--vl-static-spacer-4); }
+
+    .vl-pagination__item { min-width: 32px; height: 32px; padding: 0 var(--vl-static-spacer-8); display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--vl-alias-text-secondary); border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-8); font: inherit; font-size: var(--vl-type-body-base-size); cursor: pointer; }
+
+    .vl-pagination__item:hover { background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-text-default); }
+
+    .vl-pagination__item[aria-current="page"] { background: var(--vl-alias-bg-overlay-l3); color: var(--vl-alias-text-default); border-color: var(--vl-alias-border-neutral-l2); }
+
+    .vl-pagination__item[disabled] { opacity: .4; cursor: not-allowed; }
+
+    .vl-pagination__range { color: var(--vl-alias-text-tertiary); font-family: var(--vl-type-body-sm-family); font-size: var(--vl-type-body-sm-size); line-height: var(--vl-type-body-sm-line-height); font-weight: var(--vl-type-body-sm-weight); letter-spacing: var(--vl-type-body-sm-tracking); }
+
+/* ── Progress ──────────────────────────────────────────────── */
+/* ===== Progress ===== */
+    .vl-progress { height: 6px; background: var(--vl-alias-bg-overlay-l2); border-radius: var(--vl-static-radius-full); overflow: hidden; }
+
+    .vl-progress__bar { height: 100%; background: var(--vl-alias-text-default); border-radius: inherit; }
+
+    .vl-progress--brand .vl-progress__bar { background: var(--vl-alias-bg-brand); }
+
+/* ── Skeleton ──────────────────────────────────────────────── */
+/* ===== Skeleton ===== */
+    .vl-skeleton { display: block; background: var(--vl-alias-bg-overlay-l2); border-radius: var(--vl-static-radius-8); position: relative; overflow: hidden; }
+
+    .vl-skeleton::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--vl-alias-bg-overlay-l3), transparent); animation: vl-skeleton-shine 1.6s ease-in-out infinite; }
+
+    @keyframes vl-skeleton-shine { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+
+    .vl-skeleton--line { height: 12px; }
+
+    .vl-skeleton--title { height: 18px; width: 50%; }
+
+    .vl-skeleton--circle { width: 32px; height: 32px; border-radius: var(--vl-static-radius-full); }
+
+/* ── Table ─────────────────────────────────────────────────── */
+/* ===== Table ===== */
+    .vl-table-card { overflow-x: auto; }
+
+    .vl-table { width: 100%; min-width: 720px; border-collapse: collapse; }
+
+    .vl-table--fixed { table-layout: fixed; }
+
+    .vl-table__col-member { width: 42%; }
+
+    .vl-table__col-role { width: 16%; }
+
+    .vl-table__col-active { width: 20%; }
+
+    .vl-table__col-status { width: 16%; }
+
+    .vl-table__col-actions { width: 6%; }
+
+    .vl-table th, .vl-table td { text-align: left; vertical-align: middle; padding: var(--vl-static-spacer-16) var(--vl-static-spacer-8); border-bottom: 1px solid var(--vl-alias-border-neutral-l1); font-size: var(--vl-type-body-base-size); line-height: var(--vl-type-body-base-line-height); }
+
+    .vl-table th { padding-top: var(--vl-static-spacer-8); padding-bottom: var(--vl-static-spacer-12); color: var(--vl-alias-text-tertiary); font-weight: var(--vl-font-font-weight-medium); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); text-transform: uppercase; letter-spacing: var(--vl-type-body-md-tracking); background: transparent; }
+
+    .vl-table td { color: var(--vl-alias-text-secondary); }
+
+    .vl-table td:first-child { color: var(--vl-alias-text-default); }
+
+    .vl-table tr:last-child td { border-bottom: none; }
+
+    .vl-table td.num,
+    .vl-table th.num { text-align: right; font-family: var(--vl-type-code-editor-family); font-variant-numeric: tabular-nums; }
+
+    .vl-table__member { display: flex; align-items: center; gap: var(--vl-static-spacer-16); min-width: 0; }
+
+    .vl-table__member-meta { display: flex; flex-direction: column; gap: var(--vl-static-spacer-2); min-width: 0; }
+
+    .vl-table__member-name { color: var(--vl-alias-text-default); font-weight: var(--vl-font-font-weight-medium); white-space: nowrap; }
+
+    .vl-table__member-email { color: var(--vl-alias-text-tertiary); font-size: var(--vl-type-body-md-size); line-height: var(--vl-type-body-md-line-height); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .vl-table td.vl-table__actions { width: 1%; text-align: right; }
+
+  /* ── 标签页组 ────────────────────────────────────────── */
+    .vl-tabset { display: flex; gap: var(--vl-static-spacer-24); border-bottom: 1px solid var(--vl-alias-border-neutral-l1); }
+
+    .vl-tab__count,
+    .vl-tab .vl-tag.num { margin-left: var(--vl-static-spacer-6); min-width: 18px; height: 18px; padding: 0 var(--vl-static-spacer-6); display: inline-grid; place-items: center; vertical-align: middle; border: none; border-radius: var(--vl-static-radius-full); background: var(--vl-alias-bg-overlay-l2); color: var(--vl-alias-text-tertiary); font-family: var(--vl-font-font-family-metric); font-size: var(--vl-type-body-xs-size); line-height: var(--vl-type-body-xs-line-height); font-weight: var(--vl-type-body-xs-weight); font-variant-numeric: tabular-nums; }
+
+  /* ── 容器与辅助组件 ────────────────────────────────────── */
+    .vl-btn-group { display: inline-flex; }
+
+    .vl-btn-group > .vl-btn { border-radius: var(--vl-static-radius-0); margin-left: calc(-1 * var(--vl-static-border-width-default)); }
+
+    .vl-btn-group > .vl-btn:first-child { border-top-left-radius: var(--vl-static-radius-8); border-bottom-left-radius: var(--vl-static-radius-8); margin-left: 0; }
+
+    .vl-btn-group > .vl-btn:last-child { border-top-right-radius: var(--vl-static-radius-8); border-bottom-right-radius: var(--vl-static-radius-8); }
+
+    .vl-card {
+      background: var(--vl-alias-bg-base-secondary);
+      border: 1px solid var(--vl-alias-border-neutral-l1);
+      border-radius: var(--vl-static-radius-12);
+      padding: var(--vl-static-spacer-20);
+      color: var(--vl-alias-text-default);
+    }
+
+    .vl-backdrop { position: relative; background: var(--vl-alias-bg-overlay-l4); border: 1px solid var(--vl-alias-border-neutral-l1); padding: var(--vl-static-spacer-32) var(--vl-static-spacer-24); display: flex; align-items: center; justify-content: center; }
+
+    /* 输入框组（带前后缀的输入容器）。外观走变量，便于皮肤定制。 */
+  .vl-input-group {
+    --vl-input-group-bg: var(--vl-alias-bg-base-default);
+    --vl-input-group-border-color: var(--vl-alias-border-neutral-l1);
+    --vl-input-group-focus-bg: var(--vl-input-group-bg);
+    --vl-input-group-focus-border-color: var(--vl-alias-border-contrast);
+    --vl-input-group-focus-shadow: none;
+    display: flex; align-items: center; gap: var(--vl-static-spacer-8);
+    min-height: 32px; padding: 0 var(--vl-static-spacer-12);
+    background: var(--vl-input-group-bg);
+    border: 1px solid var(--vl-input-group-border-color);
+    border-radius: var(--vl-static-radius-8);
+    color: var(--vl-alias-text-default);
+    width: 100%;
+    font-family: var(--vl-type-body-base-family);
+    font-size: var(--vl-type-body-base-size);
+    line-height: var(--vl-type-body-base-line-height);
+  }
+  .vl-input-group:focus-within {
+    background: var(--vl-input-group-focus-bg);
+    border-color: var(--vl-input-group-focus-border-color);
+    box-shadow: var(--vl-input-group-focus-shadow);
+  }
+  .vl-input-group__icon { color: var(--vl-alias-icon-secondary); display: inline-flex; align-items: center; }
+
+    
+
+.vl-tag .icon { width: 12px; height: 12px; }
+}
+

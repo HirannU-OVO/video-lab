@@ -79,8 +79,18 @@ async function run(spec, ctx, lockUtils) {
   const lockDirFor = (lockUtils && typeof lockUtils.lockDirFor === 'function') ? lockUtils.lockDirFor : () => '';
   const lockPathFor = (lockUtils && typeof lockUtils.lockPathFor === 'function') ? lockUtils.lockPathFor : () => '';
   const storageDir = String(process.env.VL_STORAGE_DIR || '').trim();
-  const params = (spec.params && spec.params.canvas) || {};
-  const out = spec.output || {};
+  const params = (spec && spec.params && spec.params.canvas) || {};
+  const out = (spec && spec.output) || {};
+
+  const eachBg = params.eachBackground === true || (spec && spec.eachBackground === true) || ((spec && spec.params) && spec.params.eachBackground === true);
+  const dirMode = String(out.mode || '') === outplan.MODE_DIRECTORY;
+  if (eachBg && !dirMode) {
+    const msg = '每个背景各出一批模式下禁止覆盖原视频，必须输出到指定目录（避免多背景相互覆盖破坏源素材）';
+    if (logger && typeof logger.error === 'function') {
+      logger.error('参数校验', msg);
+    }
+    throw new Error(msg);
+  }
 
   // ── 编码参数（与后处理「转码 / 码率」同一套取值）──
   // 编码格式文案 → NVENC 键。文案与后处理保持一致，用户在两个模块看到的是同一组选项。
@@ -110,7 +120,6 @@ async function run(spec, ctx, lockUtils) {
   // ── 产出清单（jobs）──
   // 默认「一个内容一条」；勾选「每个背景各出一批」时按 **内容 × 背景** 展开，
   // 全部在**本任务内**逐条编码 —— 而不是拆成 N 个任务。
-  const eachBg = params.eachBackground === true;
   let bgFixed = [];
   if (eachBg) {
     bgFixed = (Array.isArray(params.bgList) ? params.bgList : []).map(String).filter(exists);
@@ -146,7 +155,6 @@ async function run(spec, ctx, lockUtils) {
 
     // 输出落点：**处理前判定一次并记住**（否则第一个文件落盘后目录变非空，后续文件会被拆到子目录）
     const now = new Date();
-    const dirMode = String(out.mode || '') === outplan.MODE_DIRECTORY;
     let runDir = { dir: '', reason: '', ok: true };
     if (dirMode) {
       runDir = outplan.resolveRunDir(String(out.dir || '').trim(), stampOf(now), { noSubdir: out.noSubdir === true });

@@ -296,6 +296,53 @@ function registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPat
 }
 
 /**
+ * 配置里同时出现「父目录 + 其子目录」时，两行应共享已选记录（跨 srcPath 目录级互斥）
+ * 已知副作用：合并后「父行」可用组数会变少（子行已用的组也算进父行头上）。极端配置（父目录只有 2 组、
+ * 又写了两次父路径 + 一次子路径）可能凑不出组，落到「本成片内子组约束无法满足」那条失败文案。
+ * 这是可接受的 —— 不加开关、不做兼容分支。
+ */
+function pathsAreRelated(a, b) {
+  const x = String(a || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+  const y = String(b || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  return x.startsWith(y + '\\') || y.startsWith(x + '\\');
+}
+
+function collectRelated(map, srcPath) {
+  const out = [];
+  if (!map) return out;
+  const sLow = String(srcPath || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+  for (const [k, arr] of map) {
+    if (!Array.isArray(arr)) continue;
+    if (pathsAreRelated(k, srcPath)) {
+      for (const v of arr) out.push(v);
+      const kLow = String(k || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+      // 只有当已选的 k 是当前 srcPath 的子孙目录时，说明子目录已被选用，父目录应排除整个 k 组
+      if (kLow.startsWith(sLow + '\\')) {
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
+function isGroupExcluded(g, excludedSubGroups, srcPath) {
+  if (!excludedSubGroups || !excludedSubGroups.length) return false;
+  for (const ex of excludedSubGroups) {
+    if (!ex) continue;
+    if (ex === g) return true;
+    if (ex === '(根目录)') continue;
+    if (g === '(根目录)') {
+      if (pathsAreRelated(srcPath, ex)) return true;
+    } else {
+      if (pathsAreRelated(g, ex)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 候选选择（对齐 Select-VideoCandidate）：本轮未用 + 未排除 → 可选「只保留更短」→
  * 使用次数最少的一批 → PreferShort 时取最短的一批随机，否则随机。
  */
@@ -336,7 +383,9 @@ function selectVideo({ srcPath, track, folderData, excludedPaths, excludedSubGro
   const common = { usedCount: track.usedCount, roundUsed: roundUsedSet, exclude: excludedPaths, preferShort, shorterThan, getInfo, rng };
 
   // ── 单组分支 ──
+  const singleGroup = (folderData.subGroupList && folderData.subGroupList[0]) || '(根目录)';
   if (folderData.subGroupList.length <= 1) {
+    if (isGroupExcluded(singleGroup, excludedSubGroups, srcPath)) return null;
     let video = selectVideoCandidate({ ...common, fileList: folderData.allVideos });
     if (video) return { video, plan };
     // 候选耗尽：忽略 RoundUsed 重选（状态推进到新轮）
@@ -391,14 +440,14 @@ function selectVideo({ srcPath, track, folderData, excludedPaths, excludedSubGro
     plan.newSubUsedInRound = [];
     pool = [...allGroups];
   }
-  pool = pool.filter((g) => !excludedSubSet.has(g));   // 硬约束：本片内组不重复
+  pool = pool.filter((g) => !isGroupExcluded(g, excludedSubGroups, srcPath));   // 硬约束：本片内组不重复
   let video = pool.length > 0 ? pickFrom(pool, true) : null;
   if (video) return { video, plan };
 
   // 组池内无候选（本轮片段用满/被排除）→ 推进 subRound 让全部组重新参与，再按硬约束过滤重试
   plan.newSubRound = folderData.subRound + 1;
   plan.newSubUsedInRound = [];
-  const pool2 = allGroups.filter((g) => !excludedSubSet.has(g));
+  const pool2 = allGroups.filter((g) => !isGroupExcluded(g, excludedSubGroups, srcPath));
   video = pool2.length > 0 ? pickFrom(pool2, true) : null;
   if (video) return { video, plan };
 
@@ -1160,8 +1209,8 @@ async function run(ctx, env = process.env) {
             continue;
           }
 
-          const excludedSubs = sourceExcludedSubGroups.get(srcPath) || [];
-          let excludedFiles = [...(sourceExcludedPaths.get(srcPath) || [])];
+          const excludedSubs = collectRelated(sourceExcludedSubGroups, srcPath);
+          let excludedFiles = collectRelated(sourceExcludedPaths, srcPath);
           // 跨轮失败记忆：按「位置索引」隔离（配置允许同一路径重复出现）
           if (srcIdx > 0) {
             excludedFiles = excludedFiles.concat(triedPathsFor(retryExcluded, srcIdx));
@@ -1557,6 +1606,7 @@ module.exports = {
     findIndexInTree, findIndexFile, folderSuffix, loadBatchIndex,
     resolveFolderFromIndex, resolveFolderBySuffix,
     selectVideo, selectVideoCandidate, registerPickedClip, groupSuffixFor,
+    pathsAreRelated, collectRelated, isGroupExcluded,
     openVideoStore, parseOnlyNameIndex,
   },
 };

@@ -10,13 +10,9 @@
   'use strict';
 
   var api = window.txapi;
-  function $(id) { return document.getElementById(id); }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-  function icon(name, size) { return window.VL_icon ? window.VL_icon(name, size) : ''; }
+  var $ = VL.$;   // 取元素：实现见 common.js
+  var esc = VL.esc;   // HTML 转义：实现见 common.js
+  var icon = window.VL_icon || function () { return ''; };
   function iconEl(name, size) { return '<i data-icon="' + name + '" data-size="' + (size || 14) + '"></i>'; }
 
   var state = {
@@ -46,29 +42,7 @@
   // 提示统一走 VL.ui 门面：日志由门面记一次（唯一日志点），这里只负责渲染。
   function toast(message, type) { try { return VL.ui.toast(message, type); } catch (e) { return null; } }
   try { VL.ui.registerToast(_toastRender); } catch (e) { /* 门面未就绪也要让页面继续跑 */ }
-  function _toastRender(message, type) {
-    var host = document.getElementById('toastHost');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'toastHost';
-      host.className = 'toast-host';
-      document.body.appendChild(host);
-    }
-    var el = document.createElement('div');
-    var t = type === true ? 'error' : (String(type || 'info'));
-    var ic = t === 'ok' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
-      : t === 'error' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
-      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
-    el.className = 'toast toast--' + t;
-    el.innerHTML = '<span class="toast__icon">' + ic + '</span><span class="toast__text"></span>';
-    el.querySelector('.toast__text').textContent = message || '';
-    host.appendChild(el);
-    requestAnimationFrame(function () { el.classList.add('toast--show'); });
-    setTimeout(function () {
-      el.classList.remove('toast--show');
-      setTimeout(function () { el.remove(); }, 200);
-    }, t === 'error' ? 4200 : 2600);
-  }
+  function _toastRender(message, type) { return VL.ui.toastRender(message, type, { duration: (type === true || String(type) === 'error') ? 4200 : 2600, removeDelay: 200 }); }
 
   // ── 大窗确认（与主窗口 showDialog 同一套样式类；高风险动作才用它，不用气泡）──
   function showDialog(opts) { try { return VL.ui.dialog(opts); } catch (e) { return null; } }
@@ -79,8 +53,8 @@
       overlay.className = 'modal-overlay';
       var card = document.createElement('div');
       card.className = 'modal-card' + (opts.cssClass ? ' ' + opts.cssClass : '');
-      var html = '<button type="button" class="modal-close" title="关闭">✕</button>'
-        + '<div class="modal__title">' + esc(opts.title) + '</div>';
+      var html = '<button type="button" class="modal-close vl-btn vl-btn--icon" title="关闭">✕</button>'
+        + '<div class="modal__title vl-title">' + esc(opts.title) + '</div>';
       if (opts.message) html += '<div class="modal__message">' + opts.message + '</div>';
       // 文本输入（可选）：**不要用 window.prompt** —— Electron 渲染进程不支持它，
       // 会直接抛 "prompt() is not supported."。
@@ -89,9 +63,9 @@
           + ' placeholder="' + esc(opts.input.placeholder || '') + '"'
           + ' value="' + esc(opts.input.value || '') + '"></div>';
       }
-      html += '<div class="modal__actions">';
+      html += '<div class="modal__actions vl-toolbar">';
       (opts.buttons || []).forEach(function (b) {
-        var cls = 'modal-btn' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '');
+        var cls = 'modal-btn vl-btn vl-btn--lift' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '');
         html += '<button type="button" class="' + cls + '">' + (b.icon ? icon(b.icon, 14) : '') + esc(b.label) + '</button>';
       });
       html += '</div>';
@@ -171,7 +145,7 @@
     var html = (stepId === 'resize') ? resizeFieldsHtml()
       : (step.schema || []).filter(function (sc) { return fieldVisible(stepId, sc); })
         .map(function (sc) { return paramField(stepId, sc); }).join('');
-    body.innerHTML = html || '<span class="tl-field__hint">无需参数（勾选即可生效）</span>';
+    body.innerHTML = html || '<span class="tl-field__hint vl-hint">无需参数（勾选即可生效）</span>';
     if (window.VL_hydrateIcons) window.VL_hydrateIcons(body);
     refreshResizeLink();
   }
@@ -234,35 +208,35 @@
       return '<option value="' + o + '"' + (o === v.ratio ? ' selected' : '') + '>' + o + '</option>';
     }).join('');
     return '<label class="tl-field"><span class="tl-field__label">画面比例</span>'
-      + '<select class="tl-sel" data-step="resize" data-key="ratio">' + opts + '</select>'
-      + '<span class="tl-field__hint" title="选常用比例后，改宽/高会按比例自动联动；点锁链解绑可自由设定">'
+      + '<span class="vl-select-wrap"><select class="vl-select tl-sel" data-step="resize" data-key="ratio">' + opts + '</select></span>'
+      + '<span class="tl-field__hint vl-hint" title="选常用比例后，改宽/高会按比例自动联动；点锁链解绑可自由设定">'
       + '改宽/高按比例联动</span></label>'
       + '<label class="tl-field"><span class="tl-field__label">宽</span>'
-      + '<input class="tl-num" type="number" data-step="resize" data-key="width" value="' + esc(v.width) + '" min="16" step="2"></label>'
-      + '<button type="button" class="tl-link" data-link="resize" title="比例锁">'
+      + '<input class="vl-input vl-input--sm tl-num" type="number" data-step="resize" data-key="width" value="' + esc(v.width) + '" min="16" step="2"></label>'
+      + '<button type="button" class="tl-link vl-btn" data-link="resize" title="比例锁">'
       + icon('link', 13) + '</button>'
       + '<label class="tl-field"><span class="tl-field__label">高</span>'
-      + '<input class="tl-num" type="number" data-step="resize" data-key="height" value="' + esc(v.height) + '" min="16" step="2"></label>';
+      + '<input class="vl-input vl-input--sm tl-num" type="number" data-step="resize" data-key="height" value="' + esc(v.height) + '" min="16" step="2"></label>';
   }
 
   // 单个字段：标签 + 输入 + 说明**并排一行**（纵向空间优先给内容，不堆成上下两行）
   function paramField(stepId, sc) {
     var v = state.values[stepId][sc.key];
     var label = '<span class="tl-field__label">' + esc(sc.label || sc.key) + '</span>';
-    var hint = sc.hint ? '<span class="tl-field__hint" title="' + esc(sc.hint) + '">' + esc(sc.hint) + '</span>' : '';
+    var hint = sc.hint ? '<span class="tl-field__hint vl-hint" title="' + esc(sc.hint) + '">' + esc(sc.hint) + '</span>' : '';
     var input = '';
     var type = String(sc.type || 'text');
     if (type === 'number') {
-      input = '<input class="tl-num" type="number" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '"'
+      input = '<input class="vl-input vl-input--sm tl-num" type="number" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '"'
         + (sc.min != null ? ' min="' + sc.min + '"' : '') + (sc.max != null ? ' max="' + sc.max + '"' : '')
         + (sc.step != null ? ' step="' + sc.step + '"' : '') + '>';
     } else if (type === 'select') {
       var opts = (sc.options || []).map(function (o) {
         return '<option value="' + esc(o) + '"' + (String(o) === String(v) ? ' selected' : '') + '>' + esc(o) + '</option>';
       }).join('');
-      input = '<select class="tl-sel" data-step="' + stepId + '" data-key="' + sc.key + '">' + opts + '</select>';
+      input = '<span class="vl-select-wrap"><select class="vl-select tl-sel" data-step="' + stepId + '" data-key="' + sc.key + '">' + opts + '</select></span>';
     } else if (type === 'bool') {
-      input = '<label class="opt-check opt-check--nolabel"><input type="checkbox" data-step="' + stepId + '" data-key="' + sc.key + '" data-bool="1"' + (v ? ' checked' : '') + '><span class="opt-check__box"></span></label>';
+      input = '<label class="vl-check vl-check--nolabel"><input type="checkbox" data-step="' + stepId + '" data-key="' + sc.key + '" data-bool="1"' + (v ? ' checked' : '') + '><span class="vl-check__box"></span></label>';
     } else if (type === 'color') {
       // 颜色值在引擎侧归一化为 0xRRGGBB，界面用原生取色器 + 文本双通道：
       // 取色器方便挑色，文本框允许直接粘贴色值（两处指向同一个 data-key）
@@ -270,15 +244,15 @@
       var hex = /^0x([0-9a-fA-F]{6})$/.exec(cv) ? '#' + cv.slice(2) : (cv || '#000000');
       input = '<span class="tl-field__row">'
         + '<input class="tl-color" type="color" data-color-for="' + sc.key + '" value="' + esc(hex) + '">'
-        + '<input class="tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(cv) + '">'
+        + '<input class="vl-input vl-input--sm tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(cv) + '">'
         + '</span>';
     } else if (type === 'file') {
       input = '<span class="tl-field__row">'
-        + '<input class="tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '" placeholder="选择文件…">'
-        + '<button type="button" class="tl-mini" data-pick="' + stepId + ':' + sc.key + '">' + iconEl('image', 14) + '选择</button>'
+        + '<input class="vl-input vl-input--sm tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '" placeholder="选择文件…">'
+        + '<button type="button" class="tl-mini vl-btn" data-pick="' + stepId + ':' + sc.key + '">' + iconEl('image', 14) + '选择</button>'
         + '</span>';
     } else {
-      input = '<input class="tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '">';
+      input = '<input class="vl-input vl-input--sm tl-path" type="text" data-step="' + stepId + '" data-key="' + sc.key + '" value="' + esc(v) + '">';
     }
     return '<label class="tl-field">' + label + input + hint + '</label>';
   }
@@ -292,13 +266,13 @@
     var params = (step.id === 'resize') ? resizeFieldsHtml()
       : (step.schema || []).filter(function (sc) { return fieldVisible(step.id, sc); })
         .map(function (sc) { return paramField(step.id, sc); }).join('');
-    div.innerHTML = '<div class="tl-step__head">'
-      + '<label class="opt-check opt-check--nolabel"><input type="checkbox" data-check="' + step.id + '"' + (on ? ' checked' : '') + '><span class="opt-check__box"></span></label>'
+    div.innerHTML = '<div class="tl-step__head vl-title">'
+      + '<label class="vl-check vl-check--nolabel"><input type="checkbox" data-check="' + step.id + '"' + (on ? ' checked' : '') + '><span class="vl-check__box"></span></label>'
       + '<span class="tl-step__arrow" data-fold="' + step.id + '" title="展开/收起参数">' + iconEl('chevron-right', 13) + '</span>'
-      + '<span class="tl-step__title">' + esc(step.title || step.id) + '</span>'
+      + '<span class="tl-step__title vl-title">' + esc(step.title || step.id) + '</span>'
       + (step.danger === 'lossy' ? '<span class="tl-step__flag">会丢内容</span>' : '')
       + '</div>'
-      + '<div class="tl-params">' + (params || '<span class="tl-field__hint">无需参数（勾选即可生效）</span>') + '</div>';
+      + '<div class="tl-params">' + (params || '<span class="tl-field__hint vl-hint">无需参数（勾选即可生效）</span>') + '</div>';
     return div;
   }
 
@@ -308,10 +282,10 @@
     (state.info.groups || []).forEach(function (g) {
       var box = document.createElement('div');
       box.className = 'tl-group tl-group--open';
-      box.innerHTML = '<div class="tl-group__head">'
+      box.innerHTML = '<div class="tl-group__head vl-title">'
         + '<span class="tl-group__arrow">' + iconEl('chevron-right', 14) + '</span>'
         + '<span>' + esc(g.group) + '</span>'
-        + '<span class="tl-group__count">' + g.steps.length + ' 项</span>'
+        + '<span class="tl-group__count vl-count">' + g.steps.length + ' 项</span>'
         + '</div>';
       var body = document.createElement('div');
       body.className = 'tl-group__body';
@@ -369,10 +343,10 @@
       }
       var head = e.target.closest('.tl-step__head');
       if (head) {
-        // 点标题行（复选框以外的区域）= 切换勾选；点复选框（.opt-check 区域内）由 label 原生联动
+        // 点标题行（复选框以外的区域）= 切换勾选；点复选框（.vl-check 区域内）由 label 原生联动
         // 触发 input 的 change，再经 change 委托走 setStepOn —— 若这里也手动切换会双重触发相互抵消
         var cb = head.querySelector('input[data-check]');
-        if (cb && !e.target.closest('.opt-check')) setStepOn(cb.getAttribute('data-check'), !cb.checked);
+        if (cb && !e.target.closest('.vl-check')) setStepOn(cb.getAttribute('data-check'), !cb.checked);
         return;
       }
       var pick = e.target.closest('button[data-pick]');
@@ -478,14 +452,14 @@
   function renderInputHint() {
     var hint = $('inputHint');
     if (state.files.length) {
-      hint.className = 'tl-hint';
+      hint.className = 'vl-hint tl-hint';
       hint.textContent = '已选 ' + state.files.length + ' 个视频文件';
     } else if (state.root) {
-      hint.className = 'tl-hint';
+      hint.className = 'vl-hint tl-hint';
       hint.textContent = '将' + (state.recursive ? '递归' : '仅在本层') + '扫描该文件夹下的视频'
         + '（跳过输出与备份文件夹）';
     } else {
-      hint.className = 'tl-hint';
+      hint.className = 'vl-hint tl-hint';
       hint.textContent = '请选择文件夹，或直接选择若干视频文件';
     }
     // 输入变化 → 刷新预览样本清单并自动预览一帧（folder 扫描是异步的，扫描完成后才渲，天然避免竞态）
@@ -547,6 +521,22 @@
   }
 
   function syncOutputRows() {
+    var eb = $('cvEachBg');
+    var isEachOn = (outBound === 'canvas') && !!(eb && eb.checked && (!cv.params || cv.params.bgMode === 'dir'));
+    var optOw = $('outMode') ? $('outMode').querySelector('option[value="overwrite"]') : null;
+    if (isEachOn) {
+      if (optOw) optOw.disabled = true;
+      if ($('outMode').value === 'overwrite') {
+        $('outMode').value = 'directory';
+        if (outStore.canvas) outStore.canvas.mode = 'directory';
+        var sfxEl = $('outSuffix');
+        if (sfxEl && !sfxEl.value) sfxEl.value = (outStore.canvas && outStore.canvas.suffix) || '_横版';
+        outCollect();
+      }
+    } else {
+      if (optOw) optOw.disabled = false;
+    }
+
     var dirMode = $('outMode').value === 'directory';
     var head = $('outHead');
     if (head) head.textContent = outBound === 'canvas' ? '输出设置（画布合成）' : '输出设置（后处理）';
@@ -579,7 +569,7 @@
       if (el) el.addEventListener(id === 'outConflict' ? 'change' : 'input', outCollect);
     });
     $('btnPickDir').addEventListener('click', function () {
-      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'error'); return; }
+      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'warn'); return; }
       api.pick_directory('选择要处理的文件夹', state.root || undefined).then(function (p) {
         if (p) { state.root = p; state.files = []; $('inRoot').value = p; renderInputHint(); }
       });
@@ -608,26 +598,26 @@
         api.check_exists([v]).then(function (m) {
           if (String($('inRoot').value || '').trim() !== v) return;   // 已改成别的路径
           if (m && m[v]) setStatus('文件夹有效：' + v);
-          else toast('文件夹不存在：' + v, 'error');
+          else toast('文件夹不存在：' + v, 'warn');
         }).catch(function () {});
       }, 400);
     });
     $('inRecursive').addEventListener('change', function () { state.recursive = !!$('inRecursive').checked; renderInputHint(); });
     $('btnPickOutDir').addEventListener('click', function () {
-      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'error'); return; }
+      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'warn'); return; }
       api.pick_directory('选择输出文件夹', $('outDir').value || state.root || undefined).then(function (p) {
-        if (p) $('outDir').value = p;
+        if (p) { $('outDir').value = p; outCollect(); }
       });
     });
     $('btnPickBackupDir').addEventListener('click', function () {
-      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'error'); return; }
+      if (!api || !api.pick_directory) { toast('当前环境不支持文件夹选择', 'warn'); return; }
       api.pick_directory('选择备份文件夹', $('outBackupDir').value || state.defaultBackupDir || undefined).then(function (p) {
-        if (p) $('outBackupDir').value = p;
+        if (p) { $('outBackupDir').value = p; outCollect(); }
       });
     });
     var obb = $('btnOpenBackupDir');
     if (obb) obb.addEventListener('click', function () {
-      if (!api || !api.open_folder_select) { toast('当前环境不支持打开文件夹', 'error'); return; }
+      if (!api || !api.open_folder_select) { toast('当前环境不支持打开文件夹', 'warn'); return; }
       api.open_folder_select($('outBackupDir').value.trim() || state.defaultBackupDir).then(function (r) {
         if (r && r.ok === false) { toast('打开备份文件夹失败：' + (r.error || '未知错误'), 'error'); return; }
       }).catch(function (e) { toast('打开备份文件夹失败：' + e.message, 'error'); });
@@ -640,6 +630,7 @@
   }
 
   function collectSpec() {
+    try { outCollect(); } catch (e) {}
     var stepIds = Object.keys(state.sel).filter(function (k) { return state.sel[k]; });
     if (!stepIds.length) return { error: '请至少勾选一个处理步骤' };
     if (!state.root && !state.files.length) return { error: '请选择要处理的文件夹或视频文件' };
@@ -690,7 +681,7 @@
 
   function onSubmit() {
     var c = collectSpec();
-    if (c.error) { toast(c.error, 'error'); return; }
+    if (c.error) { toast(c.error, 'warn'); return; }
     var spec = c.spec;
     var overwrite = spec.output.mode === 'overwrite';
     var titles = stepTitles(spec.stepIds);
@@ -700,7 +691,7 @@
       var backupOn = spec.output.backup;
       var msg = '<b>将处理：</b>' + esc(scope) + '<br>'
         + '<b>本次启用：</b>' + esc(titles.join(' + ')) + '<br>'
-        + '<b>处理前备份：</b>' + (backupOn ? '已开启' : '<span style="color:var(--status-error-default);font-weight:600">未开启 —— 覆盖后原文件不可恢复</span>')
+        + '<b>处理前备份：</b>' + (backupOn ? '已开启' : '<span style="color:var(--vl-alias-status-error-default);font-weight:600">未开启 —— 覆盖后原文件不可恢复</span>')
         + (spec.files.length ? '' : '<br><b>扫描范围：</b>' + (spec.recursive ? '含子文件夹' : '仅本层'));
       showDialog({
         title: '将覆盖原视频',
@@ -715,8 +706,9 @@
 
   function doRun(spec) {
     setStatus('正在创建任务…');
+    setRunEnabled(false, '正在创建任务…');
     api.run_tool(spec).then(function (r) {
-      setRunEnabled(true);
+      setRunEnabled(true, '');
       if (!r || !r.ok) { toast((r && r.error) || '创建任务失败', 'error'); return; }
       state.taskId = r.taskId;
       showLogBox('任务已加入队列 · ' + r.taskId);
@@ -918,7 +910,7 @@
   /** 切换样本（序号环绕）：样本换了时长就未知，时间点与内容盒都要跟着重算 */
   function cvSampleStep(step) {
     var n = (cv.samples || []).length;
-    if (!n) { toast('请先在上方选择文件夹或视频文件', 'info'); return; }
+    if (!n) { toast('请先在上方选择文件夹或视频文件', 'warn'); return; }
     cv.sampleIndex = ((cv.sampleIndex + step) % n + n) % n;
     cv.duration = 0;
     cv.at = 0;
@@ -970,9 +962,9 @@
     var extra = { borderRadius: Math.max(0, cv.params.radius * vs) + 'px' };
     if (cv.params.borderW > 0) {
       extra.border = Math.max(1, cv.params.borderW * vs) + 'px solid ' + cv.params.borderColor;
-    } else extra.border = '1px solid var(--brand-500)';
+    } else extra.border = '1px solid var(--vl-alias-brand-500)';
     // 占位示意块：与内容盒共用几何（拖动/改参数即时跟手），虚线表示"这是示意、不是渲染结果"
-    cvCss($('cvHoldBox'), Object.assign({}, p, { borderRadius: extra.borderRadius, border: '1px dashed var(--brand-500)' }));
+    cvCss($('cvHoldBox'), Object.assign({}, p, { borderRadius: extra.borderRadius, border: '1px dashed var(--vl-alias-brand-500)' }));
     var box = $('cvBox');
     cvCss(box, Object.assign({}, p, extra));
   }
@@ -1042,12 +1034,20 @@
         // （报错提示是对的，但能让用户少一次往返就少一次）。
         if (eb.checked && !(cv.bgList || []).length) { try { cvScanBackgrounds(false); } catch (e) {} }
         try { cvCountHint(); } catch (e) {}
+        syncOutputRows();
       });
     }
+    syncOutputRows();
     try { cvCountHint(); } catch (e) {}
   }
 
+  function cvIsVisible() {
+    var pane = $('paneCanvas');
+    return !!(pane && !pane.hidden);
+  }
+
   function cvRequestPreview(opts) {
+    if (!cvIsVisible()) return;
     cvSyncStageAspect();   // 输出尺寸可能刚改过：先让预览框比例跟上（本地即时，不等渲染）
     if (cv.timer) { clearTimeout(cv.timer); cv.timer = 0; }
     // 未开启「实时预览」时：连续型改动（拖内容盒 / 滑杆 / 数值）只刷新**本地占位示意**，不调渲染进程 ——
@@ -1077,7 +1077,17 @@
     try { toast('画布预览失败：' + msg, 'error'); } catch (e) {}
   }
 
+  function cvHasBackground() {
+    var p = cv.params || {};
+    var m = p.bgMode || 'dir';
+    if (m === 'color') return true;
+    if (m === 'dir') return !!String(p.bgDir || '').trim();
+    if (m === 'image' || m === 'video') return !!String(p.bgPath || '').trim();
+    return false;
+  }
+
   function cvDoPreview() {
+    if (!cvIsVisible()) return;
     if (!api || !api.canvas_preview_frame) { cvSetBadge('暂不可用', 'err'); return; }
     var contentPath = cvContentPath();
     if (!contentPath) {
@@ -1085,9 +1095,13 @@
       cvShowWarnings(['请先在上方选择要处理的文件夹、或直接选择若干视频文件 —— 预览取清单里的一个样本（用下方「样本 上一个/下一个」切换），正式处理会对全部视频逐个合成']);
       return;
     }
+    if (!cvHasBackground()) {
+      cvSetBadge('未配置背景', '');
+      return;
+    }
     var mySeq = ++cv.seq;
     cv.inflight = true;
-    cvSetBadge(cv.timer ? '渲染中…' : '渲染中…', '');
+    cvSetBadge('渲染中…', '');
     var payload = {
       contentPath: contentPath,
       at: cv.at,
@@ -1113,18 +1127,24 @@
           cvRequestPreview({ immediate: true, force: true });
           return;
         }
+        var errMsg = (r && r.error) || '预览失败';
         cvSetBadge('预览失败', 'err');
-        cvShowWarnings([(r && r.error) || '预览失败']);
-        cvToastError((r && r.error) || '预览失败');
+        cvShowWarnings([errMsg]);
+        if (!/请先选择|未配置|未选择/.test(String(errMsg))) {
+          cvToastError(errMsg);
+        }
         return;
       }
       cv.busyRetry = 0;
       cvApplyResult(r);
     }).catch(function (e) {
       if (mySeq !== cv.seq) return;
+      var errMsg = String((e && e.message) || e);
       cvSetBadge('预览失败', 'err');
-      cvShowWarnings([String((e && e.message) || e)]);
-      cvToastError(String((e && e.message) || e));
+      cvShowWarnings([errMsg]);
+      if (!/请先选择|未配置|未选择/.test(String(errMsg))) {
+        cvToastError(errMsg);
+      }
     }).then(function () { cvFinishPreview(); });   // 成功 / 失败 / 被丢弃（过期响应）都要清标记并处理"待渲"
   }
 
@@ -1360,7 +1380,7 @@
       });
     }
     // 成片画布尺寸（输出分辨率）：与「转分辨率」同一套交互（常用比例 + 宽高联动 + 锁链解绑）。
-    // 这套交互原是为「内容非等比拉伸」做的 —— 内容拉伸已按原方案移除（回归等比缩放），
+    // 这套交互原是为「内容非等比拉伸」做的 —— 内容拉伸已移除（改为等比缩放），
     // 交互整体迁移到输出尺寸上：比例与宽高同行、不单独占行。
     (function () {
       var ratioEl = $('cvRatio'), wEl = $('cvTW'), hEl = $('cvTH'), linkEl = $('cvLink');
@@ -1417,7 +1437,7 @@
             wEl.value = String(pr2[0]); hEl.value = String(pr2[1]);
             toast('已锁定为 16:9：改宽/高会按比例联动', 'info');
           } else {
-            toast('当前是自定义比例（' + g + '），无法按比例联动；请先选一个常用比例', 'info');
+            toast('当前是自定义比例（' + g + '），无法按比例联动；请先选一个常用比例', 'warn');
           }
         }
         paintLink();
@@ -1555,7 +1575,7 @@
   function cvScanBackgrounds(auto) {
     if (!api || !api.canvas_list_backgrounds) return;
     var dir = cv.params.bgDir;
-    if (!dir) { if (!auto) toast('请先选择背景目录', 'info'); return; }
+    if (!dir) { if (!auto) toast('请先选择背景目录', 'warn'); return; }
     setStatus('正在扫描背景候选…');
     api.canvas_list_backgrounds(dir).then(function (r) {
       if (!r || !r.ok) { notify('背景扫描失败：' + ((r && r.error) || '未知原因')); return; }
@@ -1577,7 +1597,7 @@
   }
 
   function cvBgStep(step) {
-    if (cv.params.bgMode !== 'dir') { toast('只有「目录随机」模式支持切换背景', 'info'); return; }
+    if (cv.params.bgMode !== 'dir') { toast('只有「目录随机」模式支持切换背景', 'warn'); return; }
     if (!cv.bgTotal) { cvScanBackgrounds(true); return; }
     cv.bgIndex = ((cv.bgIndex + step) % cv.bgTotal + cv.bgTotal) % cv.bgTotal;
     cvRequestPreview({ immediate: true, force: true });
@@ -1590,12 +1610,16 @@
   /** 画布合成的提交参数：输入与**本页那份输出配置**（outStore.canvas），与后处理互不读取对方配置 */
   function cvCollectSpec() {
     if (!state.root && !state.files.length) return { error: '请先在页面上方选择要合成的文件夹或视频文件' };
-    // ⚠ 先把输出设置区的当前 DOM 值同步回 outStore，再读数据。
-    //   原因：输出控件（outDir / outSuffix / outBackupDir 等）**没有 input 监听**，
-    //   值只在 outCollect() 被调用时才存回 outStore，而 outCollect 只在「切换标签页」
     try { outCollect(); } catch (e) {}
     var o = outStore.canvas;
-    if (o.mode === 'directory' && !o.dir) return { error: '请选择输出文件夹（或把输出方式改为「覆盖原视频」）' };
+    var eachBg = $('cvEachBg');
+    var isEachOn = !!(eachBg && eachBg.checked && (!cv.params || cv.params.bgMode === 'dir'));
+    if (isEachOn && o.mode === 'overwrite') {
+      return { error: '勾了「每个背景各出一批」必须输出到指定文件夹，不能覆盖原视频' };
+    }
+    if (o.mode === 'directory' && !o.dir) {
+      return { error: isEachOn ? '请选择输出文件夹' : '请选择输出文件夹（或把输出方式改为「覆盖原视频」）' };
+    }
     var p = Object.assign({}, cv.params);
     // 候选背景清单随参数带上 → 与预览用**同一批候选**（否则两边各自枚举，范围可能不一致）
     // 「每个背景各出一批」：勾选后带上候选清单（后端据此展开成 N 个任务）；
@@ -1634,9 +1658,19 @@
 
   /** 提交画布合成任务（覆盖原视频属高风险 → 先弹大窗警告，与后处理同一口径） */
   function cvRun() {
+    var eachBg = $('cvEachBg');
+    var isEachOn = !!(eachBg && eachBg.checked && (!cv.params || cv.params.bgMode === 'dir'));
+    if (isEachOn && outStore.canvas && outStore.canvas.mode === 'overwrite') {
+      toast('勾了「每个背景各出一批」必须输出到指定文件夹，不能覆盖原视频', 'warn');
+      return;
+    }
     var c = cvCollectSpec();
-    if (c.error) { toast(c.error, 'error'); return; }
+    if (c.error) { toast(c.error, 'warn'); return; }
     var spec = c.spec;
+    if (isEachOn && spec.output && spec.output.mode === 'overwrite') {
+      toast('勾了「每个背景各出一批」必须输出到指定文件夹，不能覆盖原视频', 'warn');
+      return;
+    }
     var scope = spec.files.length ? (spec.files.length + ' 个文件') : spec.root;
     var submit = function () {
       setStatus('正在创建画布合成任务…');
@@ -1662,7 +1696,7 @@
         title: '将覆盖原视频',
         cssClass: 'modal-card--wide',
         message: '<b>将合成：</b>' + esc(scope) + '<br><b>输出方式：</b>覆盖原视频<br><b>处理前备份：</b>'
-          + (spec.output.backup ? '已开启' : '<span style="color:var(--status-error-default);font-weight:600">未开启 —— 覆盖后原文件不可恢复</span>'),
+          + (spec.output.backup ? '已开启' : '<span style="color:var(--vl-alias-status-error-default);font-weight:600">未开启 —— 覆盖后原文件不可恢复</span>'),
         buttons: [{ label: '取消', value: false }, { label: '确认开始', value: true, primary: true, danger: true, icon: 'play' }],
       }).then(function (ok) { if (ok) submit(); });
       return;
@@ -1688,8 +1722,6 @@
 
   /**
    * 气泡确认框（含可选输入行）。
-   *
-   * 为什么需要它：保存预设、重命名这类操作**不是破坏性的**，用整屏遮罩的大窗（showDialog）
    */
   function confirmPopover(opts, anchor) {
     var o = opts || {};
@@ -1708,8 +1740,8 @@
       if (o.message) html += '<div class="vl-pop__msg"></div>';
       if (o.input) html += '<div class="modal__field"><input type="text" class="modal__input"></div>';
       html += '<div class="vl-pop__actions">'
-        + '<button type="button" class="vl-pop__btn" data-k="cancel"></button>'
-        + '<button type="button" class="vl-pop__btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn" data-k="cancel"></button>'
+        + '<button type="button" class="vl-pop__btn vl-btn ' + (o.danger ? 'vl-pop__btn--danger' : 'vl-pop__btn--primary') + '" data-k="ok"></button>'
         + '</div>';
       pop.innerHTML = html;
       if (o.title) pop.querySelector('.vl-pop__title').textContent = o.title;
@@ -1781,7 +1813,7 @@
     }, $('cvPresetSave')).then(function (v) {
       if (v == null || v === false) return;
       var name = String(v).trim();
-      if (!name) { toast('预设名称不能为空', 'error'); return; }
+      if (!name) { toast('预设名称不能为空', 'warn'); return; }
       if (!api || !api.canvas_preset_save) return;
       api.canvas_preset_save(name, cv.params).then(function (r) {
         if (!r || !r.ok) { toast('保存预设失败：' + ((r && r.error) || '未知原因'), 'error'); return; }
@@ -1794,10 +1826,10 @@
   function cvApplyPreset() {
     var sel = $('cvPreset');
     var name = sel ? String(sel.value || '') : '';
-    if (!name) { toast('请先选择一个预设', 'info'); return; }
+    if (!name) { toast('请先选择一个预设', 'warn'); return; }
     api.canvas_preset_list().then(function (r) {
       var item = ((r && r.list) || []).filter(function (x) { return x.name === name; })[0];
-      if (!item) { toast('预设不存在', 'error'); return; }
+      if (!item) { toast('预设不存在', 'warn'); return; }
       cv.params = Object.assign({}, cv.params, item.params || {});
       cvApplyParamsToInputs();
       cvRequestPreview({ immediate: true, force: true });
@@ -1813,7 +1845,7 @@
   function cvOverwritePreset() {
     var sel = $('cvPreset');
     var name = sel ? String(sel.value || '') : '';
-    if (!name) { toast('请先在上方选择一个要覆盖的预设', 'info'); return; }
+    if (!name) { toast('请先在上方选择一个要覆盖的预设', 'warn'); return; }
     // 气泡二次确认（不用大窗）：就地确认、不打断视线；danger 让主按钮标红以示破坏性
     confirmPopover({
       title: '覆盖预设',
@@ -1834,7 +1866,7 @@
   function cvDeletePreset() {
     var sel = $('cvPreset');
     var name = sel ? String(sel.value || '') : '';
-    if (!name) { toast('请先选择要删除的预设', 'info'); return; }
+    if (!name) { toast('请先选择要删除的预设', 'warn'); return; }
     api.canvas_preset_delete(name).then(function (r) {
       if (!r || !r.ok) { toast('删除预设失败：' + ((r && r.error) || '未知原因'), 'error'); return; }
       toast('已删除预设：' + name, 'ok');
@@ -1860,12 +1892,11 @@
   /** 编码格式名的旧取值规范化：已存预设里可能是历史字符串，直接写进 select 会因匹配不到 option 而变成空值，故先映射到当前取值。 */
   /**
    * 需要用户**立刻注意到**的提示（操作被拦下 / 操作失败）。
-   *
-   * 为什么不能只用 setStatus：它在面板下方，用户操作时视线在按钮与表单上，
    */
   function notify(msg, kind) {
     var m = String(msg == null ? '' : msg);
-    try { toast(m, kind === true ? 'error' : (kind || 'error')); } catch (e) {}
+    var k = (kind === 'warn' || kind === 'info' || kind === 'ok') ? kind : 'error';
+    try { toast(m, k); } catch (e) {}
     try { setStatus(m); } catch (e2) {}
   }
 
@@ -1908,9 +1939,10 @@
     // （隐藏时 clientWidth=0、算不出可用宽，不补算就会一直停在 CSS 兜底尺寸）
     cvSyncStageAspect();
     requestAnimationFrame(cvSyncStageAspect);
-    // 切页时补齐样本清单（用户可能先选了文件夹再切到本页）
-    if (!cv.meta) cvLoadSamples(true);      // 还没预览过 → 补齐清单并渲一帧（扫描完成后才渲）
-    else cvLoadSamples(false);              // 已有预览 → 只刷新清单，不打扰
+    cv.inflight = false;
+    cv.pending = false;
+    // 切页时补齐样本清单并恢复出图
+    cvLoadSamples(true);
   }
 
   function cvInit() {
@@ -1933,7 +1965,7 @@
     Array.prototype.forEach.call(tabs, function (btn) {
       btn.addEventListener('click', function () {
         var name = btn.getAttribute('data-tab');
-        Array.prototype.forEach.call(tabs, function (b) { b.classList.toggle('tl-tab--active', b === btn); });
+        Array.prototype.forEach.call(tabs, function (b) { b.setAttribute('aria-selected', b === btn ? 'true' : 'false'); });
         var isCanvas = name === 'canvas';
         $('panePost').hidden = isCanvas;
         $('paneCanvas').hidden = !isCanvas;
@@ -1941,6 +1973,7 @@
         outBind(isCanvas ? 'canvas' : 'post');
         syncRunButton();
         if (isCanvas) cvOnShow();
+        else if (cv.timer) { clearTimeout(cv.timer); cv.timer = 0; }
       });
     });
   }
@@ -1999,8 +2032,7 @@
         setRunEnabled(false, '程序文件不完整，无法执行处理');
         toast('程序文件不完整，请重新安装或校验', 'error');
       } else {
-        // ★ 就绪即启用主操作按钮 —— 参数不完整时交给点击后的校验去提示，
-        //   否则按钮一直灰着，用户不知道为什么不能点
+        // 就绪即启用主操作按钮，具体参数校验在点击时提示
         setRunEnabled(true, '');
         // 画布面板用数量提示（会出多少条），后处理面板保留操作说明
         if (!cvCountHint()) setStatus('就绪 —— 选好文件夹、勾选要做的处理后点「开始处理」');
@@ -2012,9 +2044,7 @@
   }
 
   /**
-   * 状态栏的**数量提示**：把「这次会生成多少个成片」直接算出来摆在这儿。
-   *
-   * 为什么不用「就绪 —— 选好文件夹、勾选要做的处理后点开始处理」这类操作说明：
+   * 状态栏的数量提示：展示成片预计生成数。
    */
   function cvCountHint() {
     if (outBound !== 'canvas') return false;      // 后处理面板沿用原提示

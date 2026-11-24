@@ -1,0 +1,26 @@
+@layer reset, tokens, base, layout, components, pages, skins, utilities;
+@layer pages {
+:root {
+    --vl-alias-bg-base-default: #FFFFFF;
+    --vl-alias-text-default: #222222;
+    --vl-alias-text-secondary: #555555;
+    --vl-alias-border-neutral-l1: #E5E5E5;
+    --vl-alias-bg-overlay-l2: rgba(106, 111, 255, 0.10);
+    --vl-static-radius-6: 6px;
+    --vl-static-radius-8: 8px;
+    --vl-type-body-base-size: 13px;
+    --vl-type-body-sm-size: 12px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { overflow: hidden; background: transparent; -webkit-font-smoothing: antialiased; }
+  .tray-menu { padding: 4px; border: 1px solid var(--vl-alias-border-neutral-l1); border-radius: var(--vl-static-radius-8); background: var(--vl-alias-bg-base-default); }
+  .tray-menu button {
+    display: block; width: 100%; text-align: left;
+    padding: var(--vl-static-spacer-7) 12px; border: none; border-radius: var(--vl-static-radius-6);
+    background: transparent; color: var(--vl-alias-text-default);
+    font-size: var(--vl-font-size-12); font-family: var(--vl-font-family-base);
+    cursor: pointer; white-space: nowrap;
+  }
+  .tray-menu button:hover { background: var(--vl-alias-bg-overlay-l2); }
+  .tray-menu .sep { display: block; height: 1px; margin: 4px 6px; background: var(--vl-alias-border-neutral-l1); }
+}
