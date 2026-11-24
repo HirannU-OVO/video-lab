@@ -175,8 +175,10 @@ var escapeHtml = VL.esc;   // HTML 转义：实现见 common.js
       html += '<div class="modal__actions vl-toolbar">';
       (opts.buttons || []).forEach(function (b) {
         var cls = 'modal-btn vl-btn vl-btn--lift' + (b.danger ? ' modal-btn--danger' : '') + (b.primary ? ' modal-btn--primary' : '') + (b.cls ? ' ' + b.cls : '') + (b.disabled ? ' modal-btn--disabled' : '');
+        // 皮肤语义锚点：皮肤按 [data-region="modal-btn"][data-kind="..."] 覆写按钮配色，与手写弹窗保持一致。
+        var kind = b.danger ? 'danger' : (b.primary ? 'primary' : 'neutral');
         var ics = b.icon ? icon(b.icon, 14) : '';
-        html += '<button type="button" class="' + cls + '"' + (b.disabled ? ' disabled' : '') + (b.hint ? ' title="' + escapeHtml(b.hint) + '"' : '') + '>' + ics + escapeHtml(b.label) + '</button>';
+        html += '<button type="button" class="' + cls + '" data-region="modal-btn" data-kind="' + kind + '"' + (b.disabled ? ' disabled' : '') + (b.hint ? ' title="' + escapeHtml(b.hint) + '"' : '') + '>' + ics + escapeHtml(b.label) + '</button>';
       });
       html += '</div>';
       card.innerHTML = html;

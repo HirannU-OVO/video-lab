@@ -137,13 +137,13 @@
   .vl-btn--primary {
   --vl-btn-bg: var(--vl-alias-bg-brand);
   --vl-btn-border: var(--vl-alias-bg-brand);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
     /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
     --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
     --vl-btn-bg-active: var(--vl-alias-bg-brand-active);
     --vl-btn-bg-disabled: var(--vl-alias-bg-brand);
     --vl-btn-border-disabled: var(--vl-alias-bg-brand);
-    --vl-btn-color-disabled: var(--vl-alias-text-white);
+    --vl-btn-color-disabled: var(--vl-alias-text-onaccent);
   }
 .vl-btn--primary:hover {
   --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
@@ -157,13 +157,13 @@
   .vl-btn--danger {
   --vl-btn-bg: var(--vl-alias-status-error-default);
   --vl-btn-border: var(--vl-alias-status-error-default);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
     /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
     --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
     --vl-btn-bg-active: var(--vl-alias-status-error-active);
     --vl-btn-bg-disabled: var(--vl-alias-status-error-default);
     --vl-btn-border-disabled: var(--vl-alias-status-error-default);
-    --vl-btn-color-disabled: var(--vl-alias-text-white);
+    --vl-btn-color-disabled: var(--vl-alias-text-onaccent);
   }
 .vl-btn--danger:hover {
   --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
@@ -203,13 +203,13 @@
   .vl-btn--invert {
   --vl-btn-bg: var(--vl-alias-bg-invert);
   --vl-btn-border: var(--vl-alias-bg-invert);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
     /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
     --vl-btn-bg-hover: var(--vl-alias-bg-invert-hover);
     --vl-btn-bg-active: var(--vl-alias-bg-invert-active);
     --vl-btn-bg-disabled: var(--vl-alias-bg-invert);
     --vl-btn-border-disabled: var(--vl-alias-bg-invert);
-    --vl-btn-color-disabled: var(--vl-alias-text-white);
+    --vl-btn-color-disabled: var(--vl-alias-text-onaccent);
   }
   .vl-btn--invert:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
   --vl-btn-bg-hover: var(--vl-alias-bg-invert-hover);
@@ -240,13 +240,13 @@
   .vl-btn--warning {
   --vl-btn-bg: var(--vl-alias-status-warning-default);
   --vl-btn-border: var(--vl-alias-status-warning-default);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
     /* 悬浮 / 按下 / 禁用都保留自己的实色（实色按钮掉色会认不出是同一操作） */
     --vl-btn-bg-hover: var(--vl-alias-status-warning-hover);
     --vl-btn-bg-active: var(--vl-alias-status-warning-active);
     --vl-btn-bg-disabled: var(--vl-alias-status-warning-default);
     --vl-btn-border-disabled: var(--vl-alias-status-warning-default);
-    --vl-btn-color-disabled: var(--vl-alias-text-white);
+    --vl-btn-color-disabled: var(--vl-alias-text-onaccent);
   }
   .vl-btn--warning:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
   --vl-btn-bg-hover: var(--vl-alias-status-warning-surface-l3);
@@ -764,7 +764,7 @@
   .vl-btn--brand {
   --vl-btn-bg: var(--vl-alias-bg-brand);
   --vl-btn-border: var(--vl-alias-bg-brand);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
   }
   .vl-btn--brand:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
   --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
@@ -795,7 +795,7 @@
   .vl-btn--danger-strong {
   --vl-btn-bg: var(--vl-alias-status-error-default);
   --vl-btn-border: var(--vl-alias-status-error-default);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
   }
   .vl-btn--danger-strong:hover:where(:not([disabled]):not([aria-disabled="true"]):not([data-disabled="1"])) {
   --vl-btn-bg-hover: var(--vl-alias-status-error-hover);

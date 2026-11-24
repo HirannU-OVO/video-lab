@@ -2767,14 +2767,14 @@ body[data-preview-collapsed] .center-global-search .vl-input-group {
 .modal-btn--primary {
   --vl-btn-bg: var(--vl-alias-bg-brand);
   --vl-btn-border: var(--vl-alias-bg-brand);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
   --vl-btn-bg-hover: var(--vl-alias-bg-brand-hover);
   --vl-btn-border-hover: var(--vl-alias-bg-brand-hover);
   --vl-btn-bg-active: var(--vl-alias-bg-brand-active);
   --vl-btn-border-active: var(--vl-alias-bg-brand-active);
   --vl-btn-bg-disabled: var(--vl-alias-bg-brand);
   --vl-btn-border-disabled: var(--vl-alias-bg-brand);
-  --vl-btn-color-disabled: var(--vl-alias-text-white);
+  --vl-btn-color-disabled: var(--vl-alias-text-onaccent);
 }
 /* 危险色按钮：与配置栏的「覆盖配置」同源（status-error） */
 .modal-btn--danger {
@@ -4041,7 +4041,7 @@ button[data-disabled="1"] {
 .vl-pop__btn--danger {
   --vl-btn-bg: var(--vl-alias-status-error-default);
   --vl-btn-border: var(--vl-alias-status-error-default);
-  --vl-btn-color: var(--vl-alias-text-white);
+  --vl-btn-color: var(--vl-alias-text-onaccent);
   --vl-btn-bg-hover: var(--vl-alias-status-error-hover);
 }
 
