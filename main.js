@@ -1764,11 +1764,17 @@ function registerIpc() {
     setTimeout(() => probe(true), 500);
   });
   ipcMain.handle('list_dir', async (e, dir) => api.listDir(dir));   // 工具页目录浏览对话框（preload 已定义，此处必须注册）
-  ipcMain.handle('open_path', async (e, p) => { const target = path.resolve(p); if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; } return { ok: false, error: '路径不存在' }; });
+  ipcMain.handle('open_path', async (e, p) => {
+    let target = path.resolve(p);
+    if (api && typeof api._resolveExistingPath === 'function') target = api._resolveExistingPath(target);
+    if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; }
+    return { ok: false, error: '路径不存在' };
+  });
   ipcMain.handle('open_parent', async (e, p) => { const target = path.dirname(path.resolve(p)); if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; } return { ok: false, error: '路径不存在' }; });
   // 打开「文件夹」类操作的统一入口，按目标类型分流：目录 → 在资源管理器中打开该目录（进入，而不是打开父级再选中它）；文件 → 打开其所在文件夹并选中该文件（定位）。
   ipcMain.handle('open_folder_select', async (e, p, opts) => {
-    const target = path.resolve(String(p || '').replace(/^"|"$/g, ''));
+    let target = path.resolve(String(p || '').replace(/^"|"$/g, ''));
+    if (api && typeof api._resolveExistingPath === 'function') target = api._resolveExistingPath(target);
     // opts.create：调用方明确知道该目录「按需生成」（如备份目录要等首次备份才落盘）——此时先按需创建，避免点「打开」直接报「路径不存在」
     if (opts && opts.create && target) {
       try { fs.mkdirSync(target, { recursive: true }); } catch (e3) { /* 创建失败仍走下方判定，返回真实错误 */ }

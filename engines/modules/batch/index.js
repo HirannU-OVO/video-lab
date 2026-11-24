@@ -9,7 +9,7 @@ const path = require('node:path');
 const { runFfmpeg, nvencArgs, aacTail } = require('../../base/ffmpeg');
 const { probe } = require('../../base/probe');
 const { acquireLock } = require('../../base/lock');
-const { stripQuotes, exists, sortKey, renameWithRetry, tempNameFor, videoExts } = require('../../base/paths');
+const { stripQuotes, exists, sortKey, renameWithRetry, tempNameFor, videoExts, resolveExistingPath } = require('../../base/paths');
 const { pickCandidate, pickRandom, failKey, triedPathsFor } = require('../../base/retry');
 // 「加速换档重试」策略统一由 base/ladder.js 提供（批量与复刻共用）；本模块不内联档位常量，档位语义只改 ladder.js。
 const ladder = require('../../base/ladder');
@@ -166,7 +166,7 @@ function isExcluded(videoFullPath, excludePaths) {
   if (!excludePaths || excludePaths.length === 0) return false;
   const hay = String(videoFullPath).toLowerCase();
   for (const ex of excludePaths) {
-    const clean = String(ex == null ? '' : ex).trim().replace(/\\+$/, '');
+    const clean = String(resolveExistingPath(ex) || '').trim().replace(/\\+$/, '');
     if (!clean) continue;
     if (hay.includes(clean.toLowerCase())) return true;
   }
@@ -693,13 +693,21 @@ async function run(ctx, env = process.env) {
     const line = raw.trim();
     if (line.includes('=')) {
       const folderPath = line.replace(/=/g, '').trim();
-      if (folderPath) { folderLines.push(folderPath); noSubRoundFolders.add(folderPath); }
+      if (folderPath) {
+        const resolvedFolder = resolveExistingPath(folderPath, logger);
+        folderLines.push(resolvedFolder);
+        noSubRoundFolders.add(resolvedFolder);
+      }
     } else if (line.startsWith('-')) {
       const ex = stripQuotes(line.slice(1).trim());
-      if (ex) excludePaths.push(ex);
+      if (ex) {
+        const resolvedEx = resolveExistingPath(ex, logger);
+        excludePaths.push(resolvedEx);
+      }
     } else {
       const folderPath = stripQuotes(line);
-      folderLines.push(folderPath);
+      const resolvedFolder = resolveExistingPath(folderPath, logger);
+      folderLines.push(resolvedFolder);
     }
   }
 

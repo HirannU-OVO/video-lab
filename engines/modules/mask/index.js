@@ -7,7 +7,7 @@ const os = require('node:os');
 const { runFfmpeg, nvencArgs, aacTail } = require('../../base/ffmpeg');
 const { probe, probeDetail } = require('../../base/probe');
 const { acquireLock } = require('../../base/lock');
-const { exists, getMaskDirName, renameWithRetry, tempNameFor } = require('../../base/paths');
+const { exists, getMaskDirName, renameWithRetry, tempNameFor, resolveExistingPath } = require('../../base/paths');
 
 const RAW_EXTS = ['*.mp4', '*.mov', '*.avi', '*.mkv', '*.m4v', '*.webm', '*.flv'];
 const MASK_EXTS = ['*.mov', '*.mp4'];
@@ -131,6 +131,8 @@ function makeFfArgs(args, logger) {
 async function run(ctx, env = process.env) {
   const { logger } = ctx;
   const cfg = readEnv(env);
+  cfg.rawDirs = (cfg.rawDirs || []).map((d) => resolveExistingPath(d, logger));
+  cfg.maskDirs = (cfg.maskDirs || []).map((d) => resolveExistingPath(d, logger));
   const fail = (msg, step) => { logger.diag('fail', { step: String(step || ''), msg: String(msg || '').slice(0, 300) }); logger.error(step, msg); return 1; };
 
   // ── 参数校验（与 PS1 顺序、文案一致） ──

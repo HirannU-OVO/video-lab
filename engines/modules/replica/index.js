@@ -9,7 +9,7 @@ const path = require('node:path');
 const { runFfmpeg, nvencArgs, aacTail } = require('../../base/ffmpeg');
 const { probe } = require('../../base/probe');
 const { acquireLock } = require('../../base/lock');
-const { stripQuotes, getNumberSuffix, exists, renameWithRetry, tempNameFor, isVideoExt } = require('../../base/paths');
+const { stripQuotes, getNumberSuffix, exists, renameWithRetry, tempNameFor, isVideoExt, resolveExistingPath } = require('../../base/paths');
 const dedupe = require('../../base/dedupe');
 // 「加速换档重试」策略（与批量拼接共用同一套，见 engines/base/ladder.js）
 const ladder = require('../../base/ladder');
@@ -173,7 +173,7 @@ function sameDirCandidates(videoPath) {
   // 素材常被「改名 + 上移」（如 260723-示例A-xxx 整理成 260924-示例B-xxx 后直接放在父目录下），
   // 若仍只在原目录内枚举，候选恒为空 → 缺失修复与去重替换会整体失效（任务直接失败）；
   // 退回父目录后同后缀匹配仍可能命中，命中不了也还有其它候选可换，至少不连累整个任务。
-  let dir = path.dirname(videoPath);
+  let dir = resolveExistingPath(path.dirname(videoPath));
   const isDir = (d) => { try { return fs.statSync(d).isDirectory(); } catch (e) { return false; } };
   if (!isDir(dir)) {
     const up = path.dirname(dir);
@@ -236,13 +236,13 @@ function loadConfigPool(logTxtPath, logger, opts) {
     const line = raw.trim();
     if (line.includes('=')) {
       const d = stripQuotes(line.replace(/=/g, '').trim());
-      if (d) pools.push({ dir: d, recursive: false });
+      if (d) pools.push({ dir: resolveExistingPath(d, logger), recursive: false });
     } else if (line.startsWith('-')) {
       const ex = stripQuotes(line.slice(1).trim());
-      if (ex) exclude.push(ex);
+      if (ex) exclude.push(resolveExistingPath(ex, logger));
     } else {
       const d = stripQuotes(line);
-      if (d) pools.push({ dir: d, recursive: true });
+      if (d) pools.push({ dir: resolveExistingPath(d, logger), recursive: true });
     }
   }
   if (skipScan) return { pools: [], exclude, src };
@@ -751,6 +751,9 @@ async function run(ctx, env = process.env) {
   const missingAll = [];
   for (const job of jobs) {
     for (let i = 0; i < job.videos.length; i++) {
+      const orig = job.videos[i];
+      const resolved = resolveExistingPath(orig, logger);
+      if (resolved !== orig && exists(resolved)) job.videos[i] = resolved;
       if (!exists(job.videos[i])) missingAll.push({ job, index: i, p: job.videos[i] });
     }
   }

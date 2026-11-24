@@ -91,4 +91,101 @@ function resolveBrokenTarget(targetPath) {
   return null;
 }
 
-module.exports = { parseLnkTarget, resolveBrokenTarget };
+const lnkTargetCache = new Map(); // normalized lower lnkPath -> { mtimeMs, target }
+
+function getCachedLnkTarget(lnkPath) {
+  let st = null;
+  try {
+    st = fs.statSync(lnkPath);
+  } catch (e) {
+    lnkTargetCache.delete(path.resolve(lnkPath).toLowerCase());
+    return '';
+  }
+  if (!st.isFile()) return '';
+  const key = path.resolve(lnkPath).toLowerCase();
+  const cached = lnkTargetCache.get(key);
+  if (cached && cached.mtimeMs === st.mtimeMs) {
+    return cached.target;
+  }
+  const target = parseLnkTarget(lnkPath);
+  lnkTargetCache.set(key, { mtimeMs: st.mtimeMs, target: String(target || '').trim() });
+  return String(target || '').trim();
+}
+
+/**
+ * 路径向上兜底解析：若 p 不存在，逐级向上找同名 .lnk 快捷方式，将剩余段拼在快捷方式目标后。
+ * @param {string} p           原路径
+ * @param {Function|object} [logger] 可选 logger / 回调函数
+ * @returns {string}           解析后的路径（若无法兜底则原样返回原值 p）
+ */
+function resolveExistingPath(p, logger) {
+  if (!p || typeof p !== 'string') return p;
+  let clean = p.trim();
+  if ((clean.startsWith('"') && clean.endsWith('"')) || (clean.startsWith("'") && clean.endsWith("'"))) {
+    clean = clean.slice(1, -1).trim();
+  }
+  if (!clean) return p;
+
+  // 1. 若自身在磁盘上已存在，原样返回（快速路径）
+  try {
+    if (fs.existsSync(clean)) return p;
+  } catch (e) {}
+
+  // 规范化路径以处理 ..、多重分隔符、尾部斜杠等
+  const norm = path.resolve(clean);
+  try {
+    if (fs.existsSync(norm)) return p;
+  } catch (e) {}
+
+  // 2. 逐级向上：从 norm 开始，对每一级前缀 q 试 q + '.lnk'
+  let curr = norm;
+  const relParts = [];
+  while (curr) {
+    const candLnk = curr + '.lnk';
+    let isFile = false;
+    try {
+      const st = fs.statSync(candLnk);
+      isFile = st.isFile();
+    } catch (e) {
+      isFile = false;
+    }
+
+    if (isFile) {
+      const t = getCachedLnkTarget(candLnk);
+      if (t) {
+        let tExists = false;
+        try {
+          tExists = fs.existsSync(t);
+        } catch (e) {
+          tExists = false;
+        }
+        if (tExists) {
+          const resolved = relParts.length > 0 ? path.join(t, ...relParts) : t;
+          if (logger) {
+            try {
+              if (typeof logger === 'function') logger(clean, resolved);
+              else if (typeof logger.info === 'function') logger.info(`素材目录通过快捷方式解析: ${clean} -> ${resolved}`);
+            } catch (e) {}
+          } else {
+            try {
+              console.info(`[INFO] 素材目录通过快捷方式解析: ${clean} -> ${resolved}`);
+            } catch (e) {}
+          }
+          return resolved;
+        }
+      }
+    }
+
+    const parent = path.dirname(curr);
+    if (!parent || parent === curr) {
+      break;
+    }
+    relParts.unshift(path.basename(curr));
+    curr = parent;
+  }
+
+  // 3. 都不行，原样返回 p（不要返回 null/空串）
+  return p;
+}
+
+module.exports = { parseLnkTarget, resolveBrokenTarget, resolveExistingPath };

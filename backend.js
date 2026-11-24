@@ -2934,10 +2934,28 @@ class Api {
     return { queued, pending };
   }
 
+  _resolveExistingPath(p) {
+    if (!p) return p;
+    if (this._lnkResolver === undefined) {
+      try { this._lnkResolver = require(path.join(this.enginesDir, 'base', 'lnk.js')).resolveExistingPath || null; }
+      catch (e) { this._lnkResolver = null; }
+    }
+    if (typeof this._lnkResolver !== 'function') return p;
+    try {
+      return this._lnkResolver(p, (orig, hit) => {
+        try {
+          if (this._lg) this._lg('INFO', 'lnk.fallback', `素材目录通过快捷方式解析: ${orig} -> ${hit}`);
+          else console.info(`[INFO] 素材目录通过快捷方式解析: ${orig} -> ${hit}`);
+        } catch (e) {}
+      });
+    } catch (e) { return p; }
+  }
+
   _isExcludedPath(target, excludes) {
     if (!excludes || excludes.length === 0) return false;
     for (const ex of excludes) {
-      const clean = stripQuotes(String(ex)).replace(/[\\/]+$/, '');
+      const resolvedEx = this._resolveExistingPath(stripQuotes(String(ex)).replace(/[\\/]+$/, ''));
+      const clean = resolvedEx.replace(/[\\/]+$/, '');
       if (!clean) continue;
       if (target.toLowerCase().indexOf(clean.toLowerCase()) >= 0) return true;
     }
@@ -3003,6 +3021,7 @@ class Api {
   }
 
   async _precheckFolder(dir, excludes, nonround) {
+    dir = this._resolveExistingPath(dir);
     // 第一遍：仅同步收集候选视频，按"根目录 + 各子目录(+快捷方式目标)"分组，暂不探测
     const groups = [];
     try {
@@ -3074,15 +3093,19 @@ class Api {
   }
 
   async precheck(paths, excludes) {
-    excludes = (Array.isArray(excludes) ? excludes : []).map((s) => stripQuotes(s)).filter(Boolean);
+    excludes = (Array.isArray(excludes) ? excludes : [])
+      .map((s) => stripQuotes(s))
+      .filter(Boolean)
+      .map((s) => this._resolveExistingPath(s));
     const results = [];
     const dedup = new Map();
     for (const item of paths) {
       const isObj = item && typeof item === 'object';
-      const key = stripQuotes(isObj ? item.path : item);
+      const rawKey = stripQuotes(isObj ? item.path : item);
       const nonround = isObj ? !!item.nonround : false;
-      if (!key) { results.push({ status: 'pending', text: '未检测', total: 0, groupCount: 0, exists: false }); continue; }
-      if (dedup.has(key)) { results.push(dedup.get(key)); continue; }
+      if (!rawKey) { results.push({ status: 'pending', text: '未检测', total: 0, groupCount: 0, exists: false }); continue; }
+      if (dedup.has(rawKey)) { results.push(dedup.get(rawKey)); continue; }
+      const key = this._resolveExistingPath(rawKey);
       let r;
       try {
         const st = fs.statSync(key);
@@ -3115,7 +3138,7 @@ class Api {
         } else r = { status: 'warn', text: '路径无效', total: 0, groupCount: 0, exists: false };
       } catch (e) { r = { status: 'warn', text: '路径不存在', total: 0, groupCount: 0, exists: false }; }
       results.push(r);
-      dedup.set(key, r);
+      dedup.set(rawKey, r);
     }
     // 仅在有实际变更时落盘：常态（全部命中缓存）下预检测完全不写盘，行内徽章立即出结果
     if (this._videoCacheDirty) await this._saveVideoCache();
@@ -3132,8 +3155,11 @@ class Api {
       let cfg;
       try { cfg = this.readConfig(t.full); } catch (e) { continue; }
       for (const f of (cfg.folders || [])) {
-        const p = stripQuotes(String((f && typeof f === 'object' ? f.path : f) || '').trim());
-        if (p) pathSet.add(p);
+        let p = stripQuotes(String((f && typeof f === 'object' ? f.path : f) || '').trim());
+        if (p) {
+          p = this._resolveExistingPath(p);
+          pathSet.add(p);
+        }
       }
     }
     // 遮罩模式登记的素材目录（含手动添加的项目外路径）一并纳入刷新范围 ——增量探测成本低，用户点一次即可同时刷新批量与遮罩的预缓存，不必分两处各点一次
@@ -8351,6 +8377,8 @@ class Api {
     if (/\.lnk$/i.test(target)) {
       target = this.resolveShortcut(target);
       if (!target) return { error: '快捷方式无效（无法解析目标）' };
+    } else {
+      target = this._resolveExistingPath(target);
     }
     try {
       const st = fs.statSync(target);
@@ -8367,7 +8395,7 @@ class Api {
 
   // 原片默认扫描：递归收集项目下所有含 mp4 的文件夹（以 mp4 所在文件夹为单位分组，不跳过任何目录；根目录含 mp4 也计入）
   scanMaskRawDirs(dir) {
-    const abs = path.resolve(dir);
+    const abs = path.resolve(this._resolveExistingPath(dir));
     const hitDirs = [];
     const hitKeys = {};
     const addHit = (d) => { const k = String(d).replace(/[\\/]+$/, '').toLowerCase(); if (!hitKeys[k]) { hitKeys[k] = 1; hitDirs.push(d); } };
@@ -8413,6 +8441,7 @@ class Api {
   // 遮罩主题文件指纹（轻量自愈检测用：仅 readdir 收集 .mov 相对路径集，不探测，不落盘）
   maskThemeSig(dir) {
     try {
+      dir = this._resolveExistingPath(dir);
       if (!dir || !fs.existsSync(dir)) return { count: 0, sig: '' };
       const names = [];
       const walk = (d, rel) => {
