@@ -4008,6 +4008,11 @@ class Api {
       const id = this._taskQueue.shift();
       const t = this.tasks.get(id);
       if (!t || t.status === 'stopped' || t._cancelled) continue;
+      // 兜底：批量任务复跑时锁定首次成片目录。任何「重开/队列轮转」路径若漏带 BATCH_OUT_DIR，
+      // 引擎会因原目录已存在而顺延建「-成片-2」，空目录又令序号幂等失效 → 整批重做。
+      if (t.type === 'batch' && t.outDir && fs.existsSync(t.outDir) && !t.env.BATCH_OUT_DIR) {
+        t.env = Object.assign({}, t.env, { BATCH_OUT_DIR: t.outDir });
+      }
       this._runningTaskId = id;
       t.status = 'running';
       this._markRunStart(t);
@@ -4678,18 +4683,28 @@ class Api {
     return { ok: true };
   }
   // 全部继续：所有暂停任务按冻结顺位依次排入执行队列，无运行任务则立即启动
-  resumeAllTasks() {
+  async resumeAllTasks() {
     const paused = [...this.tasks.values()].filter((t) => t.status === 'paused')
       .sort((a, b) => (a.resumeIdx ?? 1e9) - (b.resumeIdx ?? 1e9));
     if (!paused.length) return { ok: false, error: '没有暂停的任务' };
+    const requeued = [];
     for (const t of paused) {
+      // 软暂停/已产出过成片的批量、复刻任务必须走「继续制作」断点续传：
+      // 纯排队恢复会沿用原 env（无 BATCH_OUT_DIR / BATCH_ONLY_INDEX），引擎因原成片目录已存在而顺延建「-成片-2」，
+      // 空目录令序号幂等失效 → 整批重做。此处与单任务 resumeTask 保持同一分流口径。
+      if ((t.type === 'batch' || t.type === 'replica')
+          && (t._softPaused || t._softPause || this._hasResumeOutput(t))) {
+        try { await this.continueReplica(t.id, { fromResumeAll: true }); } catch (e) {}
+        continue;
+      }
       // 继续只是重新入队，此刻还没跑起来：保留计时冻结，由真正开始运行（_startNextQueued）时并入总暂停时长
       t.status = 'queued'; t.paused = false; delete t.resumeIdx;
       this._taskQueue.push(t.id);
+      requeued.push(t.id);
       this._taskLog(t, '[全部继续]');
     }
     this._taskQueue.forEach((qid, k) => { this.tasks.get(qid).planPos = k + 1; });
-    if (!this._runningTaskId) this._startNextQueued();
+    if (!this._runningTaskId && requeued.length) this._startNextQueued();
     else this._emitTasks();
     return { ok: true, count: paused.length };
   }
