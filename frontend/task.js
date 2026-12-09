@@ -67,10 +67,15 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = it.label;
+      // 菜单项也是按钮：__item 提供 --vl-btn-* 变量，必须同时挂 vl-btn 才有东西消费，
+      // 否则整项回落浏览器默认外观（灰度底 / 2px outset 边框 / UA 字号）。与 app.js 同款。
+      b.className = 'ctx-menu__item vl-btn vl-btn--ghost';
+      b.setAttribute('data-region', 'ctx-menu-item');
       m.appendChild(b);
       if (it.disabled) {
         // 置灰项仍可点击：点击关闭菜单并以 toast 提示不可用原因（仅告知，不开大窗）
-        b.className = 'ctx-menu__btn--disabled';
+        b.classList.add('ctx-menu__btn--disabled');
+        b.setAttribute('aria-disabled', 'true');
         if (it.title) b.title = it.title;
         b.addEventListener('click', function () { teardownMenu(); toast(it.title || it.label + '不可用', 'warn'); });
         return;
@@ -104,6 +109,9 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.textContent = it.label;
+      // 子菜单项与根菜单同款：__item 只给变量，vl-btn 才是消费方
+      b.className = 'ctx-menu__item vl-btn vl-btn--ghost';
+      b.setAttribute('data-region', 'ctx-menu-item');
       b.addEventListener('click', function () { teardownMenu(); setPopAnchor(_ctxOwner); it.action(); });
       el.appendChild(b);
     });

@@ -3097,6 +3097,13 @@ body[data-preview-collapsed] .center-global-search .vl-input-group {
   font-family: var(--vl-font-family-base);
 }
 /* 变灰项仍可点击（点击弹 toast 说明）：同 disabled 的灰显外观，但保留可点光标 */
+.ctx-menu__btn--disabled {
+  --vl-btn-color: var(--vl-alias-text-disabled);
+  --vl-btn-bg: transparent;
+  --vl-btn-bg-hover: transparent;
+  --vl-btn-color-hover: var(--vl-alias-text-disabled);
+  cursor: pointer;
+}
 /* 带子菜单的项：右侧箭头提示 */
 .ctx-menu__item--has-sub {
   display: flex;
