@@ -62,13 +62,53 @@ function loadModules(logger) {
   }
 }
 
+/** 创建轻量 stdin JSON-Lines 控制通道：接收 soft_pause 指令并通知注册的监听器。 */
+function createControlChannel() {
+  let softPauseRequested = false;
+  const listeners = new Set();
+  const emit = () => {
+    for (const fn of Array.from(listeners)) {
+      try { fn(); } catch (e) { /* 监听器异常不影响控制通道 */ }
+    }
+  };
+  const stdin = process.stdin;
+  if (stdin && !stdin.isTTY) {
+    let buf = '';
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let msg = null;
+        try { msg = JSON.parse(line); } catch (e) { msg = null; }
+        if (msg && msg.cmd === 'soft_pause') {
+          softPauseRequested = true;
+          emit();
+        }
+      }
+    });
+    stdin.on('error', () => {});
+    try { stdin.unref(); } catch (e) {}
+  }
+  return {
+    isSoftPauseRequested: () => softPauseRequested,
+    onSoftPause: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith('--')) { args[argv[i].slice(2)] = (argv[i + 1] && !argv[i + 1].startsWith('--')) ? argv[++i] : true; }
   }
-  const logger = new Logger({ taskId: process.env.VL_TASK_ID || '' });
+  const logger = new Logger({ taskId: process.env.VL_TASK_ID || '', jsonl: process.env.VL_PROTOCOL === 'jsonl' });
   loadModules(logger);
 
   const id = typeof args.module === 'string' ? args.module.trim() : '';
@@ -79,7 +119,7 @@ async function main() {
   logger.info('================ Video Lab ================');
   logger.info('模块：' + mod.title);
 
-  const ctx = Object.assign({ logger, registry: listModules() }, base);
+  const ctx = Object.assign({ logger, registry: listModules(), control: createControlChannel() }, base);
   if (args.dry || mod.skeleton) {
     // 空跑：只验证分发与协议行骨架
     logger.info('（空跑模式）');

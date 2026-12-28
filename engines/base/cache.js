@@ -176,10 +176,11 @@ class CacheStore {
   }
 
   // 显式事务助手：fn 内所有写操作包在同一事务，成功 COMMIT / 异常 ROLLBACK
+  // BEGIN IMMEDIATE：进事务即取写锁，避免「先读后写」并发升级锁时直接抛 SQLITE_BUSY
   transaction(fn) {
     const db = this.open();
     if (this._inTx) return fn();
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     this._inTx = true;
     try {
       const r = fn();
@@ -191,6 +192,13 @@ class CacheStore {
     } finally {
       this._inTx = false;
     }
+  }
+
+  // 退出/空闲收口：把 WAL 中已提交帧回写主库并截断 WAL（异常吞并，不影响关闭）
+  checkpoint() {
+    try {
+      if (this._db && !this._db.closed && !this._inTx) this._db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (e) {}
   }
 
   close() {

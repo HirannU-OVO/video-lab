@@ -8,8 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { runFfmpeg, nvencArgs, aacTail } = require('../../base/ffmpeg');
 const { probe } = require('../../base/probe');
-const { acquireLock } = require('../../base/lock');
-const { stripQuotes, exists, sortKey, renameWithRetry, tempNameFor, videoExts } = require('../../base/paths');
+const lockModule = require('../../base/lock');
+const { acquireLock } = lockModule;
+const { stripQuotes, exists, sortKey, renameWithRetry, tempNameFor, videoExts, resolveExistingPath } = require('../../base/paths');
 const { pickCandidate, pickRandom, failKey, triedPathsFor } = require('../../base/retry');
 // 「加速换档重试」策略统一由 base/ladder.js 提供（批量与复刻共用）；本模块不内联档位常量，档位语义只改 ladder.js。
 const ladder = require('../../base/ladder');
@@ -56,20 +57,39 @@ function ticksBigOfFile(videoPath) {
 /** video_cache 持久层：VL_CACHE_DB 指向的 cache.db，由主进程注入（backend 的 _spawnEngine）。
  *  库未注入或不可用时返回 null，缓存退化为内存态（不影响出片，只是每次重探）。
  *  写回只落本次新探测的条目，不重写全表。
- *  ⚠ 不要加 `existsSync` 前置检查：`CacheStore.open()` 自己会建目录与库文件 ——
- *    加检查会让「库还没被创建时引擎直接放弃写库」，使用计数与现场探测结果被静默丢弃
- *    （首次运行 / 新机器 / 隔离环境必现；常规路径下因主进程先建好了库而被掩盖）。 */
-function openVideoStore() {
+ *  readOnly 模式（VL_PROTOCOL=jsonl）以只读方式打开，库不存在时静默返回 null，不创建目录或库文件。
+ *  可写模式不加 `existsSync` 前置检查：`CacheStore.open()` 自己会建目录与库文件，
+ *  避免「库还没被创建时引擎直接放弃写库」导致使用计数与现场探测结果被静默丢弃
+ *  （首次运行 / 新机器 / 隔离环境）。 */
+function openVideoStore(opts) {
+  const readOnly = !!(opts && opts.readOnly);
   const dbPath = String(process.env.VL_CACHE_DB || '').trim();
   if (!dbPath) return null;
+  if (readOnly && !exists(dbPath)) return null;
   try {
     const CacheStore = require('../../base/cache');
     const store = new CacheStore(dbPath, { root: '' });
-    store.open();   // 自动建目录 + 建表（库不存在即创建）
+    if (readOnly) store.open({ readOnly: true });
+    else store.open();   // 自动建目录 + 建表（库不存在即创建）
     return store;
   } catch (e) {
     return null; // 库不可用：静默降级，不影响任务
   }
+}
+
+/** 统一锁路径：优先复用底座 resolveLockPath，否则按 VL_LOCK_DIR / cache.db 同级 .locks / cacheDir/.locks 推导 */
+function resolveBatchLockPath(cacheDir) {
+  if (lockModule && typeof lockModule.resolveLockPath === 'function') {
+    try {
+      const p = lockModule.resolveLockPath('.video-lab-batch.lock', cacheDir);
+      if (p) return p;
+    } catch (e) { /* 降级到本地推导 */ }
+  }
+  const lockDirEnv = String(process.env.VL_LOCK_DIR || '').trim();
+  if (lockDirEnv) return path.join(lockDirEnv, '.video-lab-batch.lock');
+  const cacheDb = String(process.env.VL_CACHE_DB || '').trim();
+  if (cacheDb) return path.join(path.dirname(cacheDb), '.locks', '.video-lab-batch.lock');
+  return path.join(cacheDir, '.locks', '.video-lab-batch.lock');
 }
 
 // ────────────────────────── .lnk 解析 ──────────────────────────
@@ -120,6 +140,12 @@ function readEnv(env = process.env) {
     group: intOrNull('BATCH_GROUP'),
     submitTs: parseInt(s('BATCH_SUBMIT_TS', '0'), 10) || 0,
     outputDirOverride: s('REPLICA_OUTPUT_DIR'),
+    // 显式输出根目录；未提供时回退到配置文件所在目录
+    outputRoot: s('BATCH_OUTPUT_ROOT'),
+    // 任务冻结快照路径；若提供且存在，引擎从中读取配置内容
+    configSnap: s('BATCH_CONFIG_SNAP'),
+    // 显式配置名（输出目录名、成片名前缀、归档副本文件名）
+    configName: s('BATCH_CONFIG_NAME'),
     // 成片目录的精确路径（续跑时由主进程传入）
     outDirExact: s('BATCH_OUT_DIR'),
     noWait: s('REPLICA_NO_WAIT') === '1',
@@ -166,7 +192,7 @@ function isExcluded(videoFullPath, excludePaths) {
   if (!excludePaths || excludePaths.length === 0) return false;
   const hay = String(videoFullPath).toLowerCase();
   for (const ex of excludePaths) {
-    const clean = String(ex == null ? '' : ex).trim().replace(/\\+$/, '');
+    const clean = String(resolveExistingPath(ex) || '').trim().replace(/\\+$/, '');
     if (!clean) continue;
     if (hay.includes(clean.toLowerCase())) return true;
   }
@@ -285,14 +311,186 @@ function resolveFolderBySuffix(index, missingPath) {
 // ────────────────────────── 选片状态机 ──────────────────────────
 // 记录某位置本轮已选片段/子组：配置允许同一路径重复出现，同一成片内相同路径的多个位置
 // 必须共用本轮排除集合，否则（沿用片段未登记时）后续位置会选到与前面相同的片段
-function registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, video, plan) {
+function registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, video, plan, options) {
   if (!video) return;
-  if (!sourceExcludedPaths.has(srcPath)) sourceExcludedPaths.set(srcPath, []);
-  sourceExcludedPaths.get(srcPath).push(video.fullName);
-  if (plan && plan.selectedGroup) {
-    if (!sourceExcludedSubGroups.has(srcPath)) sourceExcludedSubGroups.set(srcPath, []);
-    sourceExcludedSubGroups.get(srcPath).push(plan.selectedGroup);
+  const aliasMap = options && options.aliasMap;
+  const groupPaths = options && options.groupPaths;
+  // 记在本行路径下，同时记在它的每个别名下 —— 行序颠倒时另一行也查得到
+  const keys = pathVariants(aliasMap, srcPath);
+  const realGroup = plan && plan.selectedGroup && groupPaths && typeof groupPaths.get === 'function'
+    ? (groupPaths.get(plan.selectedGroup) || plan.selectedGroup)
+    : (plan && plan.selectedGroup);
+  for (const key of keys) {
+    if (!sourceExcludedPaths.has(key)) sourceExcludedPaths.set(key, []);
+    sourceExcludedPaths.get(key).push(video.fullName);
+    if (realGroup) {
+      if (!sourceExcludedSubGroups.has(key)) sourceExcludedSubGroups.set(key, []);
+      sourceExcludedSubGroups.get(key).push(realGroup);
+    }
   }
+}
+
+/**
+ * 配置里同时出现「父目录 + 其子目录」时，两行应共享已选记录（跨 srcPath 目录级互斥）
+ * 已知副作用：合并后「父行」可用组数会变少（子行已用的组也算进父行头上）。极端配置（父目录只有 2 组、
+ * 又写了两次父路径 + 一次子路径）可能凑不出组，落到「本成片内子组约束无法满足」那条失败文案。
+ * 这是可接受的 —— 不加开关、不做兼容分支。
+ */
+function pathsAreRelated(a, b) {
+  const x = String(a || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+  const y = String(b || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+  if (!x || !y) return false;
+  if (x === y) return true;
+  return x.startsWith(y + '\\') || y.startsWith(x + '\\');
+}
+
+// 配置行的「等价路径」：该行目录里顶层 .lnk 解析出来的目标目录。
+// 两行在磁盘上毫无前缀关系、却指向同一批文件时，只有靠别名才认得出是一回事。
+function normalizePathKey(p) {
+  return String(p || '').replace(/\//g, '\\').toLowerCase().replace(/\\+$/, '');
+}
+
+function aliasesOf(aliasMap, p) {
+  if (!aliasMap || !p || typeof aliasMap.get !== 'function') return [];
+  const arr = aliasMap.get(normalizePathKey(p));
+  return Array.isArray(arr) ? arr : [];
+}
+
+// 一行自身的路径 + 它的全部别名，任一命中即算「相关」
+function pathVariants(aliasMap, p) {
+  return [p, ...aliasesOf(aliasMap, p)];
+}
+
+function relatedAny(k, variants) {
+  for (const v of variants) if (pathsAreRelated(k, v)) return true;
+  return false;
+}
+
+function collectRelated(map, srcPath, aliasMap) {
+  const out = [];
+  if (!map) return out;
+  const variants = pathVariants(aliasMap, srcPath);
+  const variantLows = variants.map(normalizePathKey);
+  for (const [k, arr] of map) {
+    if (!Array.isArray(arr)) continue;
+    if (relatedAny(k, variants)) {
+      for (const v of arr) out.push(v);
+      const kLow = normalizePathKey(k);
+      // 只有当已选的 k 是当前行（或其别名）的子孙目录时，说明子目录已被选用，父行应排除整个 k 组
+      if (variantLows.some((s) => s && kLow.startsWith(s + '\\'))) {
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
+function isGroupExcluded(g, excludedSubGroups, srcPath, groupPaths) {
+  if (!excludedSubGroups || !excludedSubGroups.length) return false;
+  // 「[快捷方式] xxx.lnk」这类组名不是路径，先翻译回展开目标再做前缀比较
+  const realOf = (name) => {
+    if (groupPaths && typeof groupPaths.get === 'function') {
+      const r = groupPaths.get(name);
+      if (r) return r;
+    }
+    return name;
+  };
+  const gReal = realOf(g);
+  for (const ex of excludedSubGroups) {
+    if (!ex) continue;
+    if (ex === g || realOf(ex) === gReal) return true;
+    if (ex === '(根目录)') continue;
+    if (g === '(根目录)') {
+      if (pathsAreRelated(srcPath, ex)) return true;
+    } else {
+      if (pathsAreRelated(gReal, ex)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 候选分类（诊断用纯函数，不参与选择、不改变选择结果）。
+ * 对一个源位置的候选池按互斥原因归类，合计 = scanned：
+ *   pathExcluded  同成片/关联路径已选占用
+ *   retryExcluded 该位置跨轮失败记忆
+ *   groupExcluded 本成片内子组互斥硬约束
+ *   roundUsed     通过硬约束但本轮已用（跨轮可复用）
+ *   readyNow      本轮立即可用
+ * hardRemain = readyNow + roundUsed（硬约束后仍可能选出的候选数，不受本轮占用影响）。
+ */
+function classifyCandidates({ folderData, track, excludedPaths, excludedSubGroups, retryPaths, srcPath } = {}) {
+  const out = {
+    scanned: 0,
+    pathExcluded: 0,
+    retryExcluded: 0,
+    groupExcluded: 0,
+    roundUsed: 0,
+    readyNow: 0,
+    hardRemain: 0,
+  };
+  if (!folderData || !Array.isArray(folderData.allVideos)) return out;
+  const pathSet = new Set(excludedPaths || []);
+  const retrySet = new Set(retryPaths || []);
+  const roundUsedSet = new Set(track && Array.isArray(track.roundUsed) ? track.roundUsed : []);
+  const groups = Array.isArray(folderData.subGroupList) ? folderData.subGroupList : [];
+  const singleGroup = groups.length <= 1;
+  const allowedCache = new Map();
+  const groupAllowed = (g) => {
+    if (!allowedCache.has(g)) {
+      allowedCache.set(g, !isGroupExcluded(g, excludedSubGroups, srcPath, folderData.groupPaths));
+    }
+    return allowedCache.get(g);
+  };
+  const fileGroup = new Map();
+  if (folderData.subGroups && typeof folderData.subGroups.forEach === 'function') {
+    for (const [g, arr] of folderData.subGroups) {
+      for (const v of arr || []) if (v && !fileGroup.has(v.fullName)) fileGroup.set(v.fullName, g);
+    }
+  }
+  const singleBlocked = singleGroup ? !groupAllowed(groups[0] || '(根目录)') : false;
+  for (const v of folderData.allVideos) {
+    const name = v && v.fullName;
+    if (!name) continue;
+    out.scanned++;
+    if (pathSet.has(name)) { out.pathExcluded++; continue; }
+    if (retrySet.has(name)) { out.retryExcluded++; continue; }
+    const g = fileGroup.get(name);
+    const blocked = singleGroup ? singleBlocked : (g !== undefined && !groupAllowed(g));
+    if (blocked) { out.groupExcluded++; continue; }
+    if (roundUsedSet.has(name)) { out.roundUsed++; continue; }
+    out.readyNow++;
+  }
+  out.hardRemain = out.readyNow + out.roundUsed;
+  return out;
+}
+
+/** 选片返回空时按候选分类生成失败原因（纯函数；只陈述真实排除原因，不把本轮已用说成素材用尽）。 */
+function describeNoCandidate(sourceName, stats) {
+  const s = stats || {};
+  const nm = String(sourceName || '');
+  if (!s.scanned) return `源「${nm}」无可用片段（素材已全部用尽）`;
+  const free = (s.readyNow || 0) + (s.roundUsed || 0);
+  if (free > 0) return `源「${nm}」无可用片段（仍有 ${free} 个候选未被选出，请反馈运行日志以便定位）`;
+  if ((s.groupExcluded || 0) > 0 && !(s.pathExcluded || 0) && !(s.retryExcluded || 0)) {
+    return `源「${nm}」无可用片段（本成片内子组约束无法满足：该路径出现次数多于可用子组数）`;
+  }
+  const causes = [];
+  if ((s.pathExcluded || 0) > 0) causes.push('同成片已选片段/重复路径占用');
+  if ((s.retryExcluded || 0) > 0) causes.push('先前重试已尝试');
+  if ((s.groupExcluded || 0) > 0) causes.push('子组互斥约束');
+  if (causes.length) return `源「${nm}」无可用片段（候选已被排除：${causes.join('、')}）`;
+  return `源「${nm}」无可用片段（素材已全部用尽）`;
+}
+
+/**
+ * 读取候选时长：运行时缓存回调返回数字，隔离守门可能返回带 duration 的信息对象。
+ * 两种输入都归一成有限数值，避免重试阶段把数字当对象读取而得到 undefined。
+ */
+function durationFromInfo(getInfo, videoPath) {
+  const info = typeof getInfo === 'function' ? getInfo(videoPath) : 0;
+  if (info && typeof info === 'object') return Number(info.duration) || 0;
+  return Number(info) || 0;
 }
 
 /**
@@ -303,7 +501,7 @@ function selectVideoCandidate({ fileList, usedCount, roundUsed, exclude, preferS
   const excludeSet = new Set(exclude || []);
   let candidates = fileList.filter((f) => !roundUsed.has(f.fullName) && !excludeSet.has(f.fullName));
   if (shorterThan > 0) {
-    candidates = candidates.filter((f) => getInfo(f.fullName).duration < shorterThan);
+    candidates = candidates.filter((f) => durationFromInfo(getInfo, f.fullName) < shorterThan);
   }
   if (candidates.length === 0) return null;
   return pickCandidate(candidates, {
@@ -313,7 +511,7 @@ function selectVideoCandidate({ fileList, usedCount, roundUsed, exclude, preferS
     },
     preferShort: !!preferShort,
     shorterThan: 0,   // 更短过滤已在上方完成
-    durationOf: (f) => getInfo(f.fullName).duration,
+    durationOf: (f) => durationFromInfo(getInfo, f.fullName),
     rng,
   });
 }
@@ -336,7 +534,9 @@ function selectVideo({ srcPath, track, folderData, excludedPaths, excludedSubGro
   const common = { usedCount: track.usedCount, roundUsed: roundUsedSet, exclude: excludedPaths, preferShort, shorterThan, getInfo, rng };
 
   // ── 单组分支 ──
+  const singleGroup = (folderData.subGroupList && folderData.subGroupList[0]) || '(根目录)';
   if (folderData.subGroupList.length <= 1) {
+    if (isGroupExcluded(singleGroup, excludedSubGroups, srcPath, folderData.groupPaths)) return null;
     let video = selectVideoCandidate({ ...common, fileList: folderData.allVideos });
     if (video) return { video, plan };
     // 候选耗尽：忽略 RoundUsed 重选（状态推进到新轮）
@@ -391,14 +591,14 @@ function selectVideo({ srcPath, track, folderData, excludedPaths, excludedSubGro
     plan.newSubUsedInRound = [];
     pool = [...allGroups];
   }
-  pool = pool.filter((g) => !excludedSubSet.has(g));   // 硬约束：本片内组不重复
+  pool = pool.filter((g) => !isGroupExcluded(g, excludedSubGroups, srcPath, folderData.groupPaths));   // 硬约束：本片内组不重复
   let video = pool.length > 0 ? pickFrom(pool, true) : null;
   if (video) return { video, plan };
 
   // 组池内无候选（本轮片段用满/被排除）→ 推进 subRound 让全部组重新参与，再按硬约束过滤重试
   plan.newSubRound = folderData.subRound + 1;
   plan.newSubUsedInRound = [];
-  const pool2 = allGroups.filter((g) => !excludedSubSet.has(g));
+  const pool2 = allGroups.filter((g) => !isGroupExcluded(g, excludedSubGroups, srcPath, folderData.groupPaths));
   video = pool2.length > 0 ? pickFrom(pool2, true) : null;
   if (video) return { video, plan };
 
@@ -501,9 +701,11 @@ async function run(ctx, env = process.env) {
   const cacheDir = path.join(os.tmpdir(), 'video-lab-engine-cache');
   try { fs.mkdirSync(cacheDir, { recursive: true }); } catch (e) {}
   const fail = (msg, step) => { logger.diag('fail', { step: String(step || ''), msg: String(msg || '').slice(0, 300) }); logger.error(step, msg); return 1; };
+  const protocolRaw = (env && Object.prototype.hasOwnProperty.call(env, 'VL_PROTOCOL')) ? env.VL_PROTOCOL : process.env.VL_PROTOCOL;
+  const jsonlProtocol = protocolRaw === 'jsonl';
 
   // ── 缓存载入：缓存库只读复用（避免 Ticks 精度回写风险），计数语义在库内维护 ──
-  const videoStore = openVideoStore();
+  const videoStore = openVideoStore({ readOnly: jsonlProtocol });
   // 读取范围收紧为「批量 + 复刻」：遮罩素材的探测条目不得进入批量候选
   const diskVideoCache = videoStore
     ? videoStore.loadVideoMap({ scopesMask: scopes().batch | scopes().replica })
@@ -577,22 +779,27 @@ async function run(ctx, env = process.env) {
   // ── TXT 输入校验 ──
   // ⚠ 失败文案面向**普通用户**：只讲「怎么了 + 怎么办」，禁止出现「环境变量 / 脚本 / 手动输入」等技术措辞。
   const txtCandidate = stripQuotes(cfg.txt).replace(/^"|"$/g, '');
+  const configSnapPath = cfg.configSnap.trim();
+  const snapUsable = !!configSnapPath && exists(configSnapPath);
   let txtFilePath = '';
-  if (!txtCandidate) {
+  if (!txtCandidate && !snapUsable) {
     return fail('未选择配置文件：请在主窗口选择配置 TXT 后重新开始制作', 'TXT输入');
   }
-  try {
-    if (fs.statSync(txtCandidate).isFile() && path.extname(txtCandidate).toLowerCase() === '.txt') {
-      txtFilePath = txtCandidate;
-      logger.info(`✅ 配置文件：${path.basename(txtFilePath)}`);
-    }
-  } catch (e) { txtFilePath = ''; }
-  if (!txtFilePath) {
+  if (txtCandidate) {
+    try {
+      if (fs.statSync(txtCandidate).isFile() && path.extname(txtCandidate).toLowerCase() === '.txt') {
+        txtFilePath = txtCandidate;
+        logger.info(`✅ 配置文件：${path.basename(txtFilePath)}`);
+      }
+    } catch (e) { txtFilePath = ''; }
+  }
+  if (!txtFilePath && !snapUsable) {
     return fail(`配置文件不可用：${txtCandidate}（可能已被移动、重命名或删除，请在主窗口重新选择配置后开始制作）`, 'TXT输入');
   }
+  const configReadPath = (configSnapPath && exists(configSnapPath)) ? configSnapPath : txtFilePath;
 
-  const txtDir = path.dirname(txtFilePath);
-  const txtName = path.basename(txtFilePath, path.extname(txtFilePath));
+  const txtDir = path.dirname(txtFilePath || configReadPath);
+  const txtName = cfg.configName.trim() || path.basename(txtFilePath || configReadPath, path.extname(txtFilePath || configReadPath));
   let txtNamePrefixPart = '';
   let txtNameSuffix = txtName;
   // 多前缀：取首个命中 TXT 名的作剥离，其余在成片命名时按设置顺序继续命中追加（见命名段）
@@ -621,13 +828,16 @@ async function run(ctx, env = process.env) {
   const dayName = `${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
   let outputRootDir = path.join(baseDir, monthName, dayName);
   if (cfg.outputDirOverride) outputRootDir = cfg.outputDirOverride;
+  if (cfg.outputRoot.trim()) outputRootDir = cfg.outputRoot.trim();
   logger.info('');
   logger.info(`✅ 输出目录：${outputRootDir}`);
 
-  // ── 解析 TXT ──
+  // ── 解析 TXT（快照存在时从快照读取，原位 TXT 保持只读） ──
   let allLines = [];
+  let effectiveConfigText = '';
   try {
-    allLines = fs.readFileSync(txtFilePath, 'utf8').replace(/^\uFEFF/, '')
+    effectiveConfigText = fs.readFileSync(configReadPath, 'utf8').replace(/^\uFEFF/, '');
+    allLines = effectiveConfigText
       .split(/\r?\n/).map((l) => l.trim()).filter((l) => /\S/.test(l));
   } catch (e) {
     // 原始系统错误（如 ENOENT/权限）只进日志供排查，用户可见文案不暴露英文技术细节
@@ -644,13 +854,21 @@ async function run(ctx, env = process.env) {
     const line = raw.trim();
     if (line.includes('=')) {
       const folderPath = line.replace(/=/g, '').trim();
-      if (folderPath) { folderLines.push(folderPath); noSubRoundFolders.add(folderPath); }
+      if (folderPath) {
+        const resolvedFolder = resolveExistingPath(folderPath, logger);
+        folderLines.push(resolvedFolder);
+        noSubRoundFolders.add(resolvedFolder);
+      }
     } else if (line.startsWith('-')) {
       const ex = stripQuotes(line.slice(1).trim());
-      if (ex) excludePaths.push(ex);
+      if (ex) {
+        const resolvedEx = resolveExistingPath(ex, logger);
+        excludePaths.push(resolvedEx);
+      }
     } else {
       const folderPath = stripQuotes(line);
-      folderLines.push(folderPath);
+      const resolvedFolder = resolveExistingPath(folderPath, logger);
+      folderLines.push(resolvedFolder);
     }
   }
 
@@ -663,7 +881,7 @@ async function run(ctx, env = process.env) {
   };
   const missingPaths = folderLines.filter((p) => !exists(p));
   if (missingPaths.length > 0) {
-    const idxFile = findIndexFile(txtFilePath, folderLines, scriptRoot);
+    const idxFile = findIndexFile(txtFilePath || configReadPath, folderLines, scriptRoot);
     let index = { byDirLeaf: new Map(), byDirSuffix: new Map(), loaded: false };
     if (idxFile) {
       index = loadBatchIndex(idxFile);
@@ -706,7 +924,7 @@ async function run(ctx, env = process.env) {
     }
     if (replacements.size > 0) {
       try {
-        const txtLines = fs.readFileSync(txtFilePath, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
+        const txtLines = effectiveConfigText.split(/\r?\n/);
         for (let i = 0; i < txtLines.length; i++) {
           const trim = txtLines[i].trim();
           let key = trim;
@@ -715,10 +933,10 @@ async function run(ctx, env = process.env) {
             txtLines[i] = trim.startsWith('=') ? '=' + replacements.get(key) : replacements.get(key);
           }
         }
-        fs.writeFileSync(txtFilePath, txtLines.join('\r\n'), 'utf8');
-        logger.info(`✅ TXT文件已同步更新：${txtFilePath}`);
+        effectiveConfigText = txtLines.join('\r\n');
+        logger.info('✅ 配置路径已自动修正（写入成片目录归档副本）');
       } catch (e) {
-        logger.warn(`TXT 回写失败：${e.message}`);
+        logger.warn(`配置内容自动修正失败：${e.message}`);
       }
     }
   }
@@ -763,6 +981,11 @@ async function run(ctx, env = process.env) {
   // 与 app 侧预检测共用持久层的同一实现，保证两条路径行为一致；继承的计数沿用既有语义「≥1 归为 1」。
   // 未认领到计数的素材在本次任务内按 0 起算，其计数由出片时的增量写入库。
   const claimUsageFor = (vPath) => {
+    if (jsonlProtocol) {
+      const mem = usageCacheMap[vPath];
+      if (!mem) return null;
+      return { usageCount: Number(mem.UsageCount) || 0, ticks: mem.LastWriteTime || null };
+    }
     if (!videoStore) return null;
     try {
       const tb = ticksBigOfFile(vPath);
@@ -790,6 +1013,10 @@ async function run(ctx, env = process.env) {
     if (!stat) return fail(`路径不存在：${f}`, '预检测');
 
     const subGroups = new Map();
+    // 这行目录里顶层 .lnk 的展开目标 = 这行的等价路径（跨行互斥靠它）；groupPaths 把
+    // 「[快捷方式] xxx.lnk」这类组名翻译回真实目录，组级比较才能做前缀匹配
+    const aliasPaths = [];
+    const groupPaths = new Map();
     if (stat.isDirectory()) {
       let rootItems = [];
       try { rootItems = fs.readdirSync(f, { withFileTypes: true }); } catch (e) { rootItems = []; }
@@ -841,7 +1068,12 @@ async function run(ctx, env = process.env) {
             const info = await getInfoAsync(vp);
             if (info.valid) pushValid(validT, vp, path.basename(vp), info);
           }
-          if (validT.length) subGroups.set(`[快捷方式] ${path.basename(lnk)}`, validT);
+          if (validT.length) {
+            const groupName = `[快捷方式] ${path.basename(lnk)}`;
+            subGroups.set(groupName, validT);
+            groupPaths.set(groupName, target);
+            aliasPaths.push(target);
+          }
         } else if (isVideoFile(target) && !isExcluded(target, excludePaths)) {
           const info = await getInfoAsync(target);
           if (info.valid) {
@@ -900,6 +1132,9 @@ async function run(ctx, env = process.env) {
       subRound: 1,
       subUsedInRound: [],
       subUsageCount,
+      aliases: aliasPaths,
+      aliasPaths,
+      groupPaths,
     });
 
     const usedCount = new Map();
@@ -909,6 +1144,23 @@ async function run(ctx, env = process.env) {
     }
     usageTracker.set(f, { folder: f, usedCount, roundUsed: [], round: 1 });
   }
+
+  // ── 槽位规则元数据（供复刻精准复用） ──
+  const slotMeta = {
+    version: 1,
+    configName: txtName,
+    slots: sourceRequests.map((dir, idx) => {
+      const fd = folderVideos.get(dir);
+      return {
+        index: idx,
+        dir,
+        recursive: !noSubRoundFolders.has(dir),
+        aliasPaths: (fd && Array.isArray(fd.aliasPaths)) ? fd.aliasPaths.slice() : [],
+      };
+    }),
+    exclude: excludePaths.slice(),
+    clips: {},
+  };
 
   // ── 生成数量 / 分组数 ──
   logger.info('');
@@ -931,12 +1183,12 @@ async function run(ctx, env = process.env) {
   }
 
   // ── 互斥锁（backend 已串行；此处为兜底）──
-  // 位置固定：与缓存库同级（跨进程稳定的同一把锁），库未注入时退回系统临时目录
+  // 位置固定：统一落在 .locks 目录（跨进程稳定的同一把锁），库未注入时退回系统临时目录
   logger.info('');
   logger.lockWaiting('准备拼接...');
-  const lockDir = path.dirname(String(process.env.VL_CACHE_DB || '').trim() || cacheDir);
+  const lockPath = resolveBatchLockPath(cacheDir);
+  const lockDir = path.dirname(lockPath);
   try { fs.mkdirSync(lockDir, { recursive: true }); } catch (e) {}
-  const lockPath = path.join(lockDir, '.video-lab-batch.lock');
   let lock = null;
   try {
     lock = await acquireLock(lockPath);
@@ -946,6 +1198,7 @@ async function run(ctx, env = process.env) {
   logger.lockAcquired('开始执行拼接任务');
 
   let hasError = false;
+  let softPaused = false;
   // 当前加速档位（0 基）：必须定义在**函数级** —— 除了「档位循环」内部，失败诊断（round / fail 事件）也要读它。
   // ⚠ 若用 const 定义在 retryCount 循环体内，循环外引用会抛 `thrStep is not defined`
   //   （只在首个「超阈值未达标」成片才走到该路径，报错后整批中断）。
@@ -969,18 +1222,39 @@ async function run(ctx, env = process.env) {
       fs.mkdirSync(outDir, { recursive: true });
       logger.outDir(outDir);
     }
-    // 配置移入成片文件夹作为正本（移动而非复制）
-    const txtDest = path.join(outDir, path.basename(txtFilePath));
+    // 槽位元数据：续跑时保留既有成片的槽位映射
+    const slotsMetaPath = path.join(outDir, '.vl-slots.json');
     try {
-      fs.renameSync(txtFilePath, txtDest);
+      if (exists(slotsMetaPath)) {
+        const prevMeta = JSON.parse(fs.readFileSync(slotsMetaPath, 'utf8'));
+        if (prevMeta && typeof prevMeta === 'object' && prevMeta.clips && typeof prevMeta.clips === 'object' && !Array.isArray(prevMeta.clips)) {
+          slotMeta.clips = Object.assign({}, prevMeta.clips, slotMeta.clips);
+        }
+      }
+    } catch (e) { /* 读取已有槽位元数据失败则按空映射继续 */ }
+
+    // 配置归档副本写入成片文件夹；原位配置 TXT 保持只读不移动、不删除
+    const txtDest = path.join(outDir, txtName + '.txt');
+    try {
+      let needArchive = true;
+      try {
+        const st = fs.statSync(txtDest);
+        needArchive = !(st.isFile() && st.size > 0);
+      } catch (e) { needArchive = true; }
+      if (needArchive) {
+        let archiveText = effectiveConfigText;
+        if (!archiveText) {
+          try { archiveText = fs.readFileSync(configReadPath, 'utf8').replace(/^\uFEFF/, ''); } catch (e2) { archiveText = ''; }
+        }
+        if (archiveText) fs.writeFileSync(txtDest, archiveText, 'utf8');
+      }
     } catch (e) {
-      fs.copyFileSync(txtFilePath, txtDest);
-      try { fs.unlinkSync(txtFilePath); } catch (e2) { /* 忽略 */ }
+      logger.warn(`配置归档副本写入失败：${e.message}`);
     }
-    // ★ 通知主进程「配置的归属位置已改变」：主进程据此立刻失效配置树缓存并广播前端。
-    //   这一步只可能发生在引擎进程内（主进程 spawn 时文件还在原处），所以必须由引擎主动上报；
-    //   否则界面会继续显示已失效的旧条目（开始任务后列表仍是「0927*」外部配置，点进去是空的）。
-    logger.info('配置正本就位：' + path.basename(txtDest));
+    logger.info('配置归档副本就位：' + path.basename(txtDest));
+    if (typeof logger.archiveReady === 'function') {
+      try { logger.archiveReady({ path: txtDest, outDir }); } catch (e) { /* 通知失败不影响任务 */ }
+    }
 
     const logFilePath = path.join(outDir, `${tag}-${txtName}-拼接日志.txt`);
     // 续跑时日志已存在 → 保留并追加，不清空（否则会抹掉首次记录）
@@ -1102,16 +1376,33 @@ async function run(ctx, env = process.env) {
       const exhaustedSrcs = new Set();
       let retryCount = 0;
 
-      // 某源位置的「真实剩余候选数」（本轮未用 + 未被本片排除 + 未被跨轮失败记忆排除）：用于失败分支判定「素材真用尽 / 组排除受限」与诊断报告。
-      const countRemain = (i, exMap) => {
+      // 每轮选片的排除登记（末轮状态供循环外的失败诊断使用，不能在重试循环内声明后外引）
+      const sourceExcludedSubGroups = new Map();
+      const sourceExcludedPaths = new Map();
+      // 配置行 → 该行的等价路径（顶层 .lnk 展开目标）：磁盘上无前缀关系、却指向同一批文件的两行
+      // 靠它认成同一回事；整片选片与诊断共用同一份映射
+      const aliasMap = new Map();
+      for (const [linePath, fd] of folderVideos) {
+        if (fd && Array.isArray(fd.aliases) && fd.aliases.length) aliasMap.set(normalizePathKey(linePath), fd.aliases);
+      }
+      let failSrcIdx = -1;
+
+      // 某源位置的候选分类（排除集合与选片同源：关联路径占用 + 跨轮失败记忆 + 子组硬约束 + 本轮已用）
+      const classifyAt = (i) => {
         const p = String(sourceRequests[i]);
         const fd = folderVideos.get(p);
-        if (!fd) return 0;
-        const tr = usageTracker.get(p);
-        const used = new Set(tr ? tr.roundUsed : []);
-        const ex = new Set(exMap && exMap.get(p) ? exMap.get(p) : []);
-        if (i > 0) for (const k of triedPathsFor(retryExcluded, i)) ex.add(k);
-        return fd.allVideos.filter((f) => !used.has(f.fullName) && !ex.has(f.fullName)).length;
+        if (!fd) return classifyCandidates();
+        const excludedPaths = collectRelated(sourceExcludedPaths, p, aliasMap);
+        const excludedSubGroups = collectRelated(sourceExcludedSubGroups, p, aliasMap);
+        const retryPaths = i > 0 ? triedPathsFor(retryExcluded, i) : [];
+        return classifyCandidates({
+          folderData: fd,
+          track: usageTracker.get(p),
+          excludedPaths,
+          excludedSubGroups,
+          retryPaths,
+          srcPath: p,
+        });
       };
 
       // 当前生效的"允许组合时长"（随档位变化；输出上限不变，见上方红线说明）
@@ -1129,23 +1420,26 @@ async function run(ctx, env = process.env) {
         const tempPlans = [];
         totalDuration = 0;
         let allValid = true;
-        let failSrcIdx = -1;
+        failSrcIdx = -1;
 
-        const sourceExcludedSubGroups = new Map();
-        const sourceExcludedPaths = new Map();
+        // 每轮重新登记本成片的已选片段 / 子组；末轮状态保留给循环外的失败诊断
+        sourceExcludedPaths.clear();
+        sourceExcludedSubGroups.clear();
         const repeatPickCount = new Map();
         let srcIdx = 0;
 
         for (const srcPath of sourceRequests) {
           const track = usageTracker.get(srcPath);
           const folderData = folderVideos.get(srcPath);
+          // 选片与登记共用同一套别名/组名翻译，否则两边的「相关」判定会错位
+          const pickOptions = { aliasMap, groupPaths: folderData && folderData.groupPaths };
 
           // 首段固定：重试轮复用首轮选定片段（含其 plan）
           if (retryCount > 0 && srcIdx === 0 && firstPickVideo) {
             tempParts.push(firstPickVideo.video);
             totalDuration += firstPickVideo.video.duration;
             tempPlans.push(firstPickVideo.plan);
-            registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, firstPickVideo.video, firstPickVideo.plan);
+            registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, firstPickVideo.video, firstPickVideo.plan, pickOptions);
             srcIdx++;
             continue;
           }
@@ -1155,13 +1449,13 @@ async function run(ctx, env = process.env) {
             tempParts.push(staleParts.get(srcIdx));
             totalDuration += staleParts.get(srcIdx).duration;
             tempPlans.push(stalePlans.get(srcIdx));
-            registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, staleParts.get(srcIdx), stalePlans.get(srcIdx));
+            registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, staleParts.get(srcIdx), stalePlans.get(srcIdx), pickOptions);
             srcIdx++;
             continue;
           }
 
-          const excludedSubs = sourceExcludedSubGroups.get(srcPath) || [];
-          let excludedFiles = [...(sourceExcludedPaths.get(srcPath) || [])];
+          const excludedSubs = collectRelated(sourceExcludedSubGroups, srcPath, aliasMap);
+          let excludedFiles = collectRelated(sourceExcludedPaths, srcPath, aliasMap);
           // 跨轮失败记忆：按「位置索引」隔离（配置允许同一路径重复出现）
           if (srcIdx > 0) {
             excludedFiles = excludedFiles.concat(triedPathsFor(retryExcluded, srcIdx));
@@ -1201,7 +1495,7 @@ async function run(ctx, env = process.env) {
             repeatPickCount.set(srcPath, pickSeq);
           }
 
-          registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, result.video, result.plan);
+          registerPickedClip(sourceExcludedPaths, sourceExcludedSubGroups, srcPath, result.video, result.plan, pickOptions);
           staleParts.set(srcIdx, result.video);
           stalePlans.set(srcIdx, result.plan);
           srcIdx++;
@@ -1214,10 +1508,7 @@ async function run(ctx, env = process.env) {
             //（「组约束受限」与「素材用尽」是两回事）。
             if (!staleParts.has(failSrcIdx)) {
               const nm = path.basename(sourceRequests[failSrcIdx]);
-              const left = countRemain(failSrcIdx, sourceExcludedPaths);
-              failReason = left > 0
-                ? `源「${nm}」无可用片段（本成片内子组约束无法满足：该路径出现次数多于可用子组数）`
-                : `源「${nm}」无可用片段（素材已全部用尽）`;
+              failReason = describeNoCandidate(nm, classifyAt(failSrcIdx));
               break;
             }
             exhaustedSrcs.add(failSrcIdx);
@@ -1290,25 +1581,46 @@ async function run(ctx, env = process.env) {
         let diagText = userMsg;
         // 面向用户的「如何解决」：时长凑不满属于素材/配置问题，给出可操作建议而非笼统「反馈日志」
         let userHow = '';
+        let candStats = [];
+        let failCause = '';
         // ★ 可操作诊断：把「能凑出多少 / 缺口多少 / 哪些源耗尽 / 可调什么」写进错误详情，人照着提示就能动手。
         try {
+          candStats = sourceRequests.map((p, i) => classifyAt(i));
           const overPct = Math.round((cfg.speedThreshold - 1) * 100);
           const isOver = totalDuration > cfg.maxTotalDuration;
           const gap = isOver ? (totalDuration - cfg.maxTotalDuration) : (cfg.maxTotalDuration - totalDuration);
-          // 源状态按「真实剩余候选数」报告：⚠ 只看 exhaustedSrcs 标记会在候选被排除集挡光时仍显示「仍可用」，与报错自相矛盾。
-          const remainOf = (i) => countRemain(i, sourceExcludedPaths);
+          const causeKindOf = (s) => {
+            if (!s) return '';
+            if (s.hardRemain > 0) return 'other';
+            if (s.groupExcluded > 0 && !s.pathExcluded && !s.retryExcluded) return 'group';
+            if (s.pathExcluded > 0 && !s.groupExcluded && !s.retryExcluded) return 'path';
+            if (s.retryExcluded > 0 && !s.groupExcluded && !s.pathExcluded) return 'retry';
+            return 'mixed';
+          };
+          // 源状态按候选分类报告：本轮已用（跨轮可复用）、路径占用、先前尝试、子组约束分开，避免把可复用候选说成「素材用尽」。
           const srcStat = sourceRequests.map((p, i) => {
             const nm = path.basename(String(p));
             if (i === 0) return `首段「${nm}」固定不替换`;
-            const left = remainOf(i);
-            const tag = left > 0 ? `可用候选还剩 ${left} 个` : (exhaustedSrcs.has(i) ? '已耗尽' : '已无可用候选');
-            return `${tag}「${nm}」`;
+            const s = candStats[i];
+            if (s.hardRemain > 0) {
+              return `可用候选还剩 ${s.hardRemain} 个（本轮未用 ${s.readyNow}，跨轮可复用 ${s.roundUsed}）「${nm}」`;
+            }
+            const tag = exhaustedSrcs.has(i) ? '已耗尽' : '已无可用候选';
+            return `${tag}「${nm}」（物理 ${s.scanned}：路径占用 ${s.pathExcluded} / 先前尝试 ${s.retryExcluded} / 子组约束 ${s.groupExcluded}）`;
           }).join('；');
-          const deadNames = sourceRequests.map((p, i) => i)
-            .filter((i) => i > 0 && remainOf(i) === 0)
-            .map((i) => path.basename(String(sourceRequests[i])));
+          const dead = [];
+          for (let i = 1; i < sourceRequests.length; i++) {
+            if (candStats[i].hardRemain > 0) continue;
+            dead.push({ nm: path.basename(String(sourceRequests[i])), kind: causeKindOf(candStats[i]) });
+          }
+          const namesOf = (kind) => dead.filter((d) => d.kind === kind).map((d) => d.nm);
+          const groupDead = namesOf('group');
+          const pathDead = namesOf('path');
+          const retryDead = [...namesOf('retry'), ...namesOf('mixed'), ...namesOf('other')];
           const hints = [];
-          if (deadNames.length) hints.push(`向已无可用候选的源补充素材（${deadNames.join('、')}）`);
+          if (groupDead.length) hints.push(`减少同一路径的重复行或增加素材子目录（子组互斥约束无法满足：${groupDead.join('、')}）`);
+          if (pathDead.length) hints.push(`减少同一成片内重复的素材路径，或补充更多素材（同成片片段不重复：${pathDead.join('、')}）`);
+          if (retryDead.length) hints.push(`向无可用候选的源补充素材（${retryDead.join('、')}）`);
           hints.push(`放宽时长上限（当前 ${cfg.maxTotalDuration}s）或允许超出比例（当前 ${overPct}%）`);
           if (L.isLastStep(retryCount)) hints.push(`提高重试轮数（每档 ${Math.round(cfg.maxRetry)} 轮，${ladder.THR_STEPS.length} 档已全部用尽）`);
           diagText += ` ｜ 诊断：${isOver ? '最优组合仍超出' : '最优组合距上限还差'} ${gap.toFixed(1)}s`
@@ -1316,17 +1628,27 @@ async function run(ctx, env = process.env) {
             + ` ｜ 源状态：${srcStat}`
             + ` ｜ 可尝试：${hints.map((h, k) => (k + 1) + ') ' + h).join('；')}`;
           userHow = hints.join('；');
+          failCause = (failSrcIdx >= 0 && candStats[failSrcIdx]) ? causeKindOf(candStats[failSrcIdx]) : (isOver ? 'duration' : 'exhausted');
         } catch (e3) { /* 诊断失败不影响主流程 */ }
         // 命名前的失败：输出「序号」协议行 —— 后端据此记录 failedIndices，续跑时按序号补做。
-        // ⚠ 顺序很关键：**必须先记序号、再写诊断** —— 诊断一旦抛错（如引用作用域越界的变量），
-        //   序号就没机会落盘 → 任务虽标为失败，续跑却报「没有找到需要完成的成片」，只能整批重做。
+        // ⚠ 顺序很关键：**必须先记序号、再写诊断** —— 诊断一旦抛错，序号仍已落盘，续跑能按序号补做。
         logger.failIndex(outIndex, userMsg);
         try {
+          const failStats = failSrcIdx >= 0 ? candStats[failSrcIdx] : null;
+          const sumOf = (k) => candStats.reduce((acc, s) => acc + (s[k] || 0), 0);
           logger.diag('fail', { n: outIndex, rounds: retryCount + 1, step: thrStep + 1,
             dur: Math.round(totalDuration * 10) / 10, allow: Math.round(ladderAllowed * 10) / 10,
             limit: cfg.maxTotalDuration, reason: String(failReason || '').slice(0, 200),
             detail: diagText,
-            exhausted: Array.from(exhaustedSrcs).map((i) => i + 1) });
+            exhausted: Array.from(exhaustedSrcs).map((i) => i + 1),
+            // 脱敏候选分类（只含序号与计数，不含路径 / 文件名）
+            failSrc: failSrcIdx >= 0 ? failSrcIdx + 1 : 0,
+            failCause,
+            hardRemain: failStats ? failStats.hardRemain : 0,
+            reusable: failStats ? failStats.roundUsed : 0,
+            exclude: { path: sumOf('pathExcluded'), retry: sumOf('retryExcluded'), group: sumOf('groupExcluded') },
+            candidates: candStats.map((s, i) => ({ i: i + 1, scanned: s.scanned, ready: s.readyNow,
+              reusable: s.roundUsed, hard: s.hardRemain, path: s.pathExcluded, retry: s.retryExcluded, group: s.groupExcluded })) });
         } catch (eDiag) { /* 诊断失败绝不影响失败序号与后续流程 */ }
         // 时长凑不满不是程序 bug：归为「素材或配置」并给出可操作建议；⚠ 不传 hint 会落到默认「反馈日志」并被误归为「程序」。
         const failHint = userHow
@@ -1483,17 +1805,9 @@ async function run(ctx, env = process.env) {
         if (!track.roundUsed.includes(video.fullName)) track.roundUsed.push(video.fullName);
       }
 
-      // 计数增量：随出片即时累加进缓存库（唯一持久层）
-      const increments = new Map();
-      for (const video of selectedParts) increments.set(video.fullName, (increments.get(video.fullName) || 0) + 1);
-      for (const [p, inc] of increments.entries()) {
-        try { videoStore.addVideoUsage(p, inc); } catch (e) { /* 计数写库失败不影响出片 */ }
-      }
-
-      // ── 最终时长 + 完成行 ──
+      // ── 最终时长 + 收尾顺序：探测 → 分组重命名 → 拼接日志 → 槽位元数据/计数 → 完成行 ──
       const finalInfo = await probe(finalOut);
       const finalDuration = finalInfo.duration || 0;
-      logger.clipDoneBatch(finalDuration, needSpeed ? speedRatio : 1);
 
       // ── 即时分组重命名 ──
       if (groupCount > 0 && totalOutput > 1) {
@@ -1512,22 +1826,62 @@ async function run(ctx, env = process.env) {
       const logLines = [path.basename(finalOut), '使用片段列表：', ...currentParts, '', watermark];
       if (outIndex < totalOutput) logLines.push('='.repeat(46));
       fs.appendFileSync(logFilePath, logLines.join('\r\n') + '\r\n', 'utf8');
+
+      // ── 槽位元数据：写入成片槽位映射 ──
+      slotMeta.clips[path.basename(finalOut)] = {
+        slotIndices: sourceRequests.map((_, idx) => idx),
+        parts: currentParts.slice(),
+        watermark,
+      };
+      try {
+        const slotsTmp = slotsMetaPath + '.tmp';
+        fs.writeFileSync(slotsTmp, JSON.stringify(slotMeta, null, 2), 'utf8');
+        fs.renameSync(slotsTmp, slotsMetaPath);
+      } catch (e) { /* 槽位元数据写入失败不阻断出片 */ }
+
+      // ── 使用计数增量：jsonl 协议上报主进程，其余模式直接落库 ──
+      const increments = new Map();
+      for (const video of selectedParts) increments.set(video.fullName, (increments.get(video.fullName) || 0) + 1);
+      if (jsonlProtocol) {
+        if (typeof logger.usageDelta === 'function') {
+          try { logger.usageDelta(Object.fromEntries(increments)); } catch (e) { /* 上报失败不影响出片 */ }
+        }
+      } else {
+        for (const [p, inc] of increments.entries()) {
+          try { if (videoStore) videoStore.addVideoUsage(p, inc); } catch (e) { /* 计数写库失败不影响出片 */ }
+        }
+      }
+
+      // ── 完成行 ──
+      logger.clipDoneBatch(finalDuration, needSpeed ? speedRatio : 1);
+
+      // ── 软暂停信号：当前成片已完整落盘后安全退出循环 ──
+      if (ctx && ctx.control && typeof ctx.control.isSoftPauseRequested === 'function' && ctx.control.isSoftPauseRequested()) {
+        logger.info('⏸ 收到软暂停指令，当前成片已完整落盘，安全暂停');
+        if (typeof logger.softPaused === 'function') logger.softPaused({ module: 'batch', outIndex, outDir });
+        softPaused = true;
+        break;
+      }
     }
 
     logger.info('');
     logger.info('================================================');
   } finally {
-    // video_cache 写回：把本次现场探测到的条目合并进缓存库（只增/更新，不删；GC 仍归 backend）。
+    // 现场探测结果回写：把本次探测到的条目上报主进程或合并进缓存库（只增/更新，不删；GC 仍归 backend）。
     // 目的：让执行期新扫描到的素材沉淀下来，供预检测复用，避免每次重探。
-    // 写失败不影响任务结果，保持静默（不额外输出）。
-    if (probedForWriteBack.size > 0 && videoStore) {
+    // 处理失败不影响任务结果，保持静默（不额外输出）。
+    if (probedForWriteBack.size > 0) {
       try {
-        // 只写本次新探测的条目（增量事务），无需读全量再整份重写
+        // 只处理本次新探测的条目（增量事务），无需读全量再整份重写
         const rows = {};
         for (const [p, v] of probedForWriteBack) {
           rows[p] = { LastWriteTime: String(v.LastWriteTime), Duration: v.Duration, Valid: v.Valid, Width: v.Width, Height: v.Height, FileSize: v.FileSize };
         }
-        videoStore.applyVideoDelta(rows, null);
+        if (jsonlProtocol) {
+          if (typeof logger.probeDelta === 'function') logger.probeDelta(rows);
+        } else if (videoStore) {
+          videoStore.applyVideoDelta(rows, null);
+        }
       } catch (e) { /* 忽略：缓存写回失败不应影响成片产出 */ }
     }
     if (videoStore) { try { videoStore.close(); } catch (e) { /* 忽略 */ } }
@@ -1535,6 +1889,11 @@ async function run(ctx, env = process.env) {
     logger.lockReleased();
   }
 
+  if (softPaused) {
+    logger.info('');
+    logger.info('任务已安全暂停，可继续制作补齐剩余成片');
+    return 0;
+  }
   if (hasError) {
     logger.info('');
     logger.info('任务完成（有错误）');
@@ -1557,6 +1916,7 @@ module.exports = {
     findIndexInTree, findIndexFile, folderSuffix, loadBatchIndex,
     resolveFolderFromIndex, resolveFolderBySuffix,
     selectVideo, selectVideoCandidate, registerPickedClip, groupSuffixFor,
-    openVideoStore, parseOnlyNameIndex,
+    pathsAreRelated, collectRelated, isGroupExcluded, classifyCandidates, describeNoCandidate,
+    openVideoStore, parseOnlyNameIndex, resolveBatchLockPath,
   },
 };

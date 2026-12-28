@@ -2,7 +2,7 @@
 'use strict';
 
 // 用户指引映射：把「出错步骤」翻译成 ①怎么修 ②责任归属。
-// 前端保持简洁，但用户必须看得懂「为什么错、我该怎么修、是不是程序的问题」——
+// 指引包含：错误原因、修复方式与责任归属
 // 技术细节（ffmpeg 原始输出等）仍只进诊断通道，这里给的是可执行的动作。
 const USER_HINTS = [
   { re: /遮罩/, who: '素材或配置', how: '确认遮罩文件/目录存在（具体路径见错误详情），或在素材列表重新添加后重试' },
@@ -23,10 +23,13 @@ function hintFor(step) {
 
 // 诊断通道前缀：后端据此把「过程信息」从用户视图里剥离出来（见 backend.js 的 pushLine）
 const DIAG_PREFIX = '@@VLDIAG@@';
+// 结构化事件通道前缀：仅在 jsonl 协议下输出，后端据此按 JSON-Lines 解析业务事件。
+const EVT_PREFIX = '@@VLEVT@@';
 
 class Logger {
-  constructor({ stream = process.stdout, diagLimit = 3000, taskId = '' } = {}) {
+  constructor({ stream = process.stdout, diagLimit = 3000, taskId = '', jsonl = (process.env.VL_PROTOCOL === 'jsonl') } = {}) {
     this._out = stream;
+    this._jsonl = !!jsonl;
     // taskId 贯穿：backend 经 env 注入 VL_TASK_ID，诊断事件携带同一 id，任务失败随 task.diag 落运行日志 → 跨进程可串出完整链路。
     this._taskId = String(taskId || process.env.VL_TASK_ID || '');
     // 诊断环形缓冲：只驻内存、不进 stdout（用户视图保持简洁）；任务失败时由 dumpDiag() 一次性交给后端，落进运行日志。
@@ -70,6 +73,39 @@ class Logger {
 
   raw(line) { this._out.write(line + '\n'); }
 
+  /** 发送一条结构化事件：仅当 jsonl 协议开启时输出带前缀的 JSON 行；序列化异常静默忽略。 */
+  event(ev, data) {
+    if (!this._jsonl) return;
+    try {
+      this.raw(EVT_PREFIX + JSON.stringify(Object.assign({ ev: String(ev) }, data || {})));
+    } catch (e) { /* 事件输出失败不影响主流程 */ }
+  }
+
+  /** 用量增量事件：counts 为 `{ [filePath]: increment }` 映射。 */
+  usageDelta(counts) {
+    if (!counts || typeof counts !== 'object' || !Object.keys(counts).length) return;
+    this.event('usage_delta', { counts });
+  }
+
+  /** 探测结果增量事件：按每批 150 条分片输出，避免单行过长。 */
+  probeDelta(rows) {
+    if (!rows || typeof rows !== 'object') return;
+    const keys = Object.keys(rows);
+    if (!keys.length) return;
+    const CHUNK = 150;
+    for (let i = 0; i < keys.length; i += CHUNK) {
+      const chunk = {};
+      for (const k of keys.slice(i, i + CHUNK)) chunk[k] = rows[k];
+      this.event('probe_delta', { rows: chunk });
+    }
+  }
+
+  /** 软暂停事件：携带暂停上下文信息。 */
+  softPaused(info) { this.event('soft_paused', info || {}); }
+
+  /** 归档就绪事件：携带归档上下文信息。 */
+  archiveReady(info) { this.event('archive_ready', info || {}); }
+
   // 分割线（对齐 PS1 的 ================ 46 宽）
   section() { this.raw('='.repeat(46)); }
 
@@ -81,26 +117,34 @@ class Logger {
   clipDuration(sec) {
     const v = Math.round(Number(sec) * 100) / 100;
     this.raw('成片预计时长: ' + String(v) + ' 秒');
+    this.event('clip_dur', { sec: v });
   }
 
   // 任务总进度
-  total(n) { this.raw('共 ' + n + ' 个'); }
-  progress(kind, cur, total) { this.raw(`${kind}第 ${cur} / ${total} 个成片`); }
+  total(n) { this.raw('共 ' + n + ' 个'); this.event('total', { total: Number(n) || 0 }); }
+  progress(kind, cur, total) {
+    this.raw(`${kind}第 ${cur} / ${total} 个成片`);
+    this.event('progress', { kind: String(kind || ''), current: Number(cur) || 0, total: Number(total) || 0 });
+  }
 
   // 视频处理工具：与成片任务共用同一套进度解析（backend 两种措辞都认），但措辞如实描述工具场景（处理的是"视频文件"）。
-  toolProgress(cur, total) { this.raw(`处理第 ${cur} / ${total} 个视频`); }
+  toolProgress(cur, total) {
+    this.raw(`处理第 ${cur} / ${total} 个视频`);
+    this.event('progress', { kind: 'tool', current: Number(cur) || 0, total: Number(total) || 0 });
+  }
 
   // 单文件进度分母（字段语义与成片相同：驱动前端单条进度条）
   fileDuration(sec) {
     const v = Math.round(Number(sec) * 100) / 100;
     this.raw('当前文件时长: ' + String(v) + ' 秒');
+    this.event('clip_dur', { sec: v });
   }
 
   // 创建输出目录：标记 batchOutDir（batch 专属，供 marker 记录）
-  outDir(p) { this.raw('✅ 创建输出目录：' + p); }
+  outDir(p) { this.raw('✅ 创建输出目录：' + p); this.event('out_dir', { path: String(p || '') }); }
 
   // 成片完成（带路径）：marker videos 记录依据（replica / mask 用）
-  clipDone(p) { this.raw('✅ 成片完成：' + p); }
+  clipDone(p) { this.raw('✅ 成片完成：' + p); this.event('clip_done', { path: String(p || '') }); }
 
   // batch 的完成行是「逗号分隔、无路径」（差异表 #4：backend 用冒号行抓 videos，batch 靠创建输出目录记 batchOutDir）
   clipDoneBatch(sec, speedRatio) {
@@ -110,31 +154,47 @@ class Logger {
     } else {
       this.raw('✅ 成片完成，时长：' + sec + ' 秒');
     }
+    this.event('clip_done', { duration: Number(sec) || 0, speedRatio: Number(speedRatio || 1) });
   }
 
   // mask 的总数行（原文为「开始遮罩叠加，共 N 个成片」，backend 用 /共 (\d+) 个/ 抓取）
-  maskTotal(n) { this.raw(''); this.raw('开始遮罩叠加，共 ' + n + ' 个成片'); }
+  maskTotal(n) {
+    this.raw('');
+    this.raw('开始遮罩叠加，共 ' + n + ' 个成片');
+    this.event('total', { total: Number(n) || 0 });
+  }
 
   // 失败成片【序号】协议行：用于「失败发生在成片命名之前」的场景（如批量组合凑不出时长），
   // 那一刻还没有输出文件名可用，只能以序号标识 → 续跑据此按序号补做（BATCH_ONLY_INDEX）。
   failIndex(index, reason) {
     const clean = String(reason == null ? '' : reason).replace(/[|\r\n]+/g, ' ').trim();
     this.raw('❌ 失败成片序号：' + index + '|' + clean);
+    this.event('fail_index', { index: Number(index) || 0, reason: clean });
   }
 
   // 失败成片协议行：failedVideos + 续跑
   fail(name, reason) {
     const clean = String(reason == null ? '' : reason).replace(/[|\r\n]+/g, ' ').trim();
     this.raw('❌ 失败成片：' + name + '|' + clean);
+    this.event('fail', { name: String(name || ''), reason: clean });
   }
 
   // 执行权状态（用户可见文案，不用「互斥锁」等术语）
   // suffix 用于对齐各模块原文（如 batch 的「准备拼接...」）；
   // ⚠ 这三句是**协议行**：backend 与 frontend/task.js 都按文本匹配，改文案必须三处同步
   //   （见 backend.js 的 lockState 判定与 task.js 的日志过滤正则）；行尾「本任务」是避免误伤其它日志行的判别词。
-  lockWaiting(suffix) { this.raw('等待前面的任务完成' + (suffix ? '，' + suffix : '')); }
-  lockAcquired(msg) { this.raw('▶ 开始处理本任务' + (msg ? '，' + msg : '')); }
-  lockReleased() { this.raw('■ 本任务处理结束'); }
+  lockWaiting(suffix) {
+    this.raw('等待前面的任务完成' + (suffix ? '，' + suffix : ''));
+    this.event('lock', { state: 'waiting' });
+  }
+  lockAcquired(msg) {
+    this.raw('▶ 开始处理本任务' + (msg ? '，' + msg : ''));
+    this.event('lock', { state: 'locked' });
+  }
+  lockReleased() {
+    this.raw('■ 本任务处理结束');
+    this.event('lock', { state: 'released' });
+  }
 
   // 错误块（对齐 PS1 Invoke-ErrorAction 输出）
   // ① 出错误块时自动附带过程诊断（后端据此拿到「怎么走到这个错误」）；
@@ -143,6 +203,12 @@ class Logger {
   error(step, msg, hint) {
     this.dumpDiag();
     const h = (hint && hint.how) ? hint : hintFor(step);
+    this.event('error', {
+      step: String(step || ''),
+      msg: String(msg || ''),
+      how: (h && h.how) || '',
+      who: (h && h.who) || '',
+    });
     this.raw('');
     this.raw('================ 错误信息 ================');
     this.raw('出错步骤: ' + step);
@@ -156,8 +222,9 @@ class Logger {
     this.raw('==========================================');
   }
 
-  done() { this.raw('任务完成'); }
+  done() { this.raw('任务完成'); this.event('done', {}); }
 }
 
 module.exports = Logger;
 module.exports.DIAG_PREFIX = DIAG_PREFIX;
+module.exports.EVT_PREFIX = EVT_PREFIX;

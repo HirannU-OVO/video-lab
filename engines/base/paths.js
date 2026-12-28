@@ -85,4 +85,6 @@ async function renameWithRetry(src, dst, delays) {
   return lastErr;
 }
 
-module.exports = { stripQuotes, normalize, isVideoExt, getNumberSuffix, getMaskDirName, sortKey, exists, videoExts, renameWithRetry, tempNameFor };
+const { resolveExistingPath } = require('./lnk');
+
+module.exports = { stripQuotes, normalize, isVideoExt, getNumberSuffix, getMaskDirName, sortKey, exists, videoExts, renameWithRetry, tempNameFor, resolveExistingPath };

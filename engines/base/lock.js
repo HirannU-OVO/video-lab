@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 function isPidAlive(pid) {
@@ -48,4 +49,17 @@ async function acquireLock(lockPath, { staleMs = 60 * 1000, retryIntervalMs = 30
   }
 }
 
-module.exports = { acquireLock, isPidAlive };
+/** 解析锁文件路径：优先 VL_LOCK_DIR，其次缓存库同级 .locks，最后 fallbackDir/.locks。 */
+function resolveLockPath(filename, fallbackDir, env = process.env) {
+  const e = env || {};
+  let lockDir = String(e.VL_LOCK_DIR || '').trim();
+  if (!lockDir) {
+    const dbPath = String(e.VL_CACHE_DB || '').trim();
+    if (dbPath) lockDir = path.join(path.dirname(dbPath), '.locks');
+    else lockDir = path.join(String(fallbackDir || os.tmpdir()), '.locks');
+  }
+  try { fs.mkdirSync(lockDir, { recursive: true }); } catch (err) {}
+  return path.join(lockDir, String(filename));
+}
+
+module.exports = { acquireLock, isPidAlive, resolveLockPath };

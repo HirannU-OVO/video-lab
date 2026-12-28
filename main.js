@@ -16,33 +16,25 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Tray, nativeImage, net, screen } = require('electron');
+const { updater, shouldEnableUpdater, writeUpdateLog } = require('./updater.js');
 const _bootReqElectron = bootMs();
 
 console.log('[BUILD] exe=' + path.basename(process.execPath || ''));
 // 默认端口：9527（仅在未配置端口时生效）
 const DEFAULT_HTTP_PORT = 9527;
 
+const { INVOKE: IPC_INVOKE } = require('./ipc-contract');
 const { Api, DEFAULT_CONFIG } = require('./backend');
 const { startHttpServer } = require('./server');
 const _bootReqBackend = bootMs();
-// 内嵌 HTTP 服务器：浏览器访问 http://localhost:<port> 获得与本体等价的功能
-let httpServerInfo = null; // { ok, port, token, url, broadcastAll, close }
-// 浏览器访问地址：优先取内存运行态；服务器已停/未启动时回退到 config.json 的 http_token 重建链接
-// （token 在实例启动时写入 config，供开发测试读取；typeOf 守卫避免 config 声明前的 TDZ）
-function httpUrl() {
-  if (httpServerInfo && httpServerInfo.ok) return httpServerInfo.url;
-  try {
-    if (typeof config !== 'undefined' && config && config.http_token) {
-      const p = parseInt(config.http_port, 10) || DEFAULT_HTTP_PORT;
-      return 'http://localhost:' + p + '/?token=' + config.http_token;
-    }
-  } catch (e) {}
-  return '';
-}
+// 极薄本机运维 HTTP 控制服务（仅 127.0.0.1，供打包/替换脚本软暂停与版本校验）
+let httpServerInfo = null; // { ok, port, token, url, server, close }
+let httpStarting = false;
 
-// 启动/重启内嵌 HTTP 服务器：固定 token（首次生成持久化到 config.http_token，此后复用）；
-// 端口或令牌在设置页变更后由 save_settings 调用本函数重启服务器，新配置即时生效
+// 启动/重启运维 HTTP 服务：固定 token（首次生成持久化到 settings.db 的 http_token，此后复用）
 function restartHttpServer() {
+  if (httpStarting) return Promise.resolve(httpServerInfo);
+  httpStarting = true;
   let httpToken = '';
   try {
     httpToken = String(config.http_token || '').trim();
@@ -52,20 +44,25 @@ function restartHttpServer() {
       saveConfig(config);
     }
   } catch (e) { try { httpToken = crypto.randomBytes(16).toString('hex'); } catch (e2) {} }
-  startHttpServer({
+  return startHttpServer({
     api,
-    getMainWin: () => mainWin,
-    getSettingsWin: () => null,   // 设置已内嵌为主窗口面板，不再有独立窗口
     httpPort: parseInt(config.http_port, 10) || DEFAULT_HTTP_PORT,
     httpToken: httpToken,
-    extraRoutes: buildHttpExtraRoutes(),
-    runLog: runLog,
-    broadcast: function (event, data) { /* webContents.send 由各 send 函数完成，此处仅占位 */ }
+    getAppVersion: () => APP_VERSION,
   }).then(function (info) {
     httpServerInfo = info;
-    if (info.ok) console.log('[HTTP] 浏览器访问: ' + info.url);
+    if (info.ok) console.log('[HTTP] 本机运维控制口就绪: ' + info.url);
     else console.error('[HTTP] 启动失败: ' + (info.error || '未知错误'));
-  }).catch(function (e) { console.error('[HTTP] 异常: ' + e); });
+    return info;
+  }).catch(function (e) { console.error('[HTTP] 异常: ' + e); return null; })
+    .finally(function () { httpStarting = false; });
+}
+
+// 退出前安全关闭 SQLite 存储（WAL checkpoint）
+function closeApiStores() {
+  try {
+    if (api && typeof api.closeStores === 'function') api.closeStores();
+  } catch (e) {}
 }
 
 // 卸载准备形态：只显示卸载询问窗口，不进入主界面（不初始化托盘 / HTTP / 扫描 / 任务恢复）
@@ -77,9 +74,6 @@ const UNINSTALL_RESULT = UNINSTALL_CHILD ? (process.argv[UNINSTALL_CHILD_IDX + 1
 const IS_UNINSTALL_PREP = UNINSTALL_CHILD || process.argv.includes('--uninstall-prep');
 
 // 单实例锁：统一 userData 到固定全局路径（跨盘 / 开发版与打包版共享同一把锁），使"同一时刻仅允许一个主进程实例"真正生效；重复打开时唤出现有实例主窗口
-// ⚠ 预览版须用独立 userData：锁的标识与浏览器存储（Local Storage）都挂在这个目录下
-// ⚠ 卸载准备形态不取锁：安装器会把本程序复制成 old-uninstaller.exe 后执行，
-//   撞上正在运行的实例会被锁挡下秒退，安装器便等不到结果。
 app.setPath('userData', path.join(os.homedir(), '.video-lab'));
 const gotTheLock = IS_UNINSTALL_PREP ? true : app.requestSingleInstanceLock();
 if (!gotTheLock) {
@@ -144,7 +138,6 @@ function appdataConfigPath() {
   if (!base) { try { base = process.env.APPDATA || ''; } catch (e) {} }
   if (!base) { try { base = app.getPath('home'); } catch (e) {} }
   if (!base) { try { base = app.getPath('userData'); } catch (e) {} }
-  // 预览版使用独立数据目录（三库 config.json / settings.db / cache.db 同目录）
   return path.join(base, 'Video Lab', 'config.json');
 }
 // 数据目录**恒为 %APPDATA%\Video Lab**（写死，不提供「程序目录」选项）：
@@ -372,11 +365,18 @@ function defaultRoot() { return path.dirname(projectDir()); }
 //   config_storage（数据目录选择）。数据目录**恒为 %APPDATA%\Video Lab**，该键不再参与路径决策；
 //   老版本可能已把它写进设置库/旧 config.json，不剔除会带着一起进内存并被 get_settings 带出去。
 const OBSOLETE_CONFIG_KEYS = ['scripts_dir', 'use_node_engine', 'config_storage'];
-// 主题（皮肤）白名单 —— 须与前端 app.js 的 SKINS、settings.js 的 THEMES 三处一致
-// （回归断言会核对三者同步，任一漏改即报错）。
+// 主题（皮肤）白名单 —— **单一事实源是 frontend/skins/skins.json**。
+// 前端 app.js / settings.js 都从同一份清单派生，不再各自硬编码。
 // 写入口必须校验：皮肤 id 是**外部可见**的值（配置文件、IPC、HTTP API 都能写），
 // 前端遇到无法识别的 id 会静默回落到第一个主题 —— 故非法值一律忽略、保留原值，不抛错也不改动其它键。
-const SKIN_IDS = ['white_blue', 'Black_Orange', 'Maid_Atelier'];
+const SKIN_MANIFEST = (() => {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'frontend', 'skins', 'skins.json'), 'utf8'));
+    return Array.isArray(raw.skins) ? raw.skins : [];
+  } catch (e) { return []; }
+})();
+const SKIN_IDS = SKIN_MANIFEST.map((s) => s && s.id).filter(Boolean);
+if (!SKIN_IDS.length) { SKIN_IDS.push('white_blue'); console.error('[skin] skins.json 读取失败，回退单皮肤'); }
 const isValidSkin = (v) => typeof v === 'string' && SKIN_IDS.indexOf(v.trim()) >= 0;
 // ── 配置读取：settings.db 为唯一业务来源，config.json 只用于「首次引导」与开发者开关 ──
 // ⚠ 业务键一律只从 settings.db 取，**不得回退读 config.json**：config 会逐步简化，
@@ -512,7 +512,7 @@ function _configValueEqual(a, b) {
   }
   return false;
 }
-// 应用级设置的合入（软件端 IPC 与浏览器端 HTTP 两条保存路径共用）。
+// 应用级设置的合入（设置页保存路径共用）。
 // 落盘统一由 saveConfig 完成：settings.db 是唯一读取来源，config.json 仅作旧版本兼容快照（只更新它原本就有的键）；
 // 故此处只做「把提交值合入 cfg」，不单独落库。
 function mergeAppSettings(cfg, s) {
@@ -540,7 +540,7 @@ _configBaseline = JSON.parse(JSON.stringify(config));
 let dailyUpdateTimer = null;
 function scheduleDailyUpdateCheck() {
   if (dailyUpdateTimer) { clearTimeout(dailyUpdateTimer); dailyUpdateTimer = null; }
-  if (!UPDATE_ENABLED || config.check_update_daily !== true) return;
+  if (!shouldEnableUpdater() || config.check_update_daily !== true) return;
   const hour = parseInt(config.check_update_hour, 10);
   if (!(hour >= 0 && hour <= 23)) return;
   const now = new Date();
@@ -632,6 +632,7 @@ if (pendingTrashDirs.length) {
   }
 })();
 const api = new Api(root, config, resolveEnginesDir(), storageDir());
+updater.setApi(api);
 // 把「历史数据根」交给后端：旧版遗留的清单与清理必须能看见"当前数据根之外"的那几处
 // （搬迁后仍留在程序目录里的 ffmpeg\ / preview\ / .locks\ / txt-snap\ / backup\ / 老 log\），
 // 否则那批遗留永远不会出现在清单一里。详见 legacyDataDirs() 的注释。
@@ -688,7 +689,6 @@ api.onScanProgress = (p) => {
     if (!targets.length) { const w = BrowserWindow.getAllWindows()[0] || null; if (w) targets.push(w); }
     for (const w of targets) { try { w.webContents.send('scan_progress', p); } catch (e) {} }
   } catch (e) {}
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('scan_progress', p);
 };
 // FFmpeg 环境自愈进度：主窗（更新浮窗复用）+ 设置页（维护区行内进度）双通道
 api.onFfmpegProgress = (p) => {
@@ -702,7 +702,6 @@ api.onEnvLost = (info) => {
   sendToSettings('env_fix_available', payload);
   sendToMain('env_lost', payload);
   sendToSettings('env_lost', payload);
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('env_lost', payload);
 };
 
 // 主窗口与任务窗口：主窗口仅在原生模态对话框/载入遮罩时被禁用；任务列表窗口不随父窗口禁用
@@ -752,8 +751,6 @@ const ICON_DIR = path.join(__dirname, 'icon');
 let _trayIcon = null;
 function trayIcon() {
   if (_trayIcon) return _trayIcon;
-  // 预览版托盘图标取 icon/preview/（橙色剪影）
-  // ⚠ 托盘图标只有 16px：深灰在深色任务栏上辨识度极低，预览版须用高饱和色
   const dir = ICON_DIR;
   const img = nativeImage.createFromPath(path.join(dir, 'tray-icon.png'));
   for (const rep of ['tray-icon@1.25x.png', 'tray-icon@1.5x.png', 'tray-icon@2x.png']) {
@@ -795,7 +792,7 @@ function showMainWindow() {
 function createTray() {
   if (tray) return; // 已创建：避免重复 new Tray 与重复绑定 click 回调（会触发多次 showMainWindow）
   tray = new Tray(trayIcon());
-  // 托盘悬停提示（预览版带线别）
+  // 托盘悬停提示
   tray.setToolTip('Video Lab');
   // 左键直接唤起主窗口；右键唤出自绘托盘菜单
   // ⚠ 点击留痕放在回调**最前**：用于区分两种「图标在、点不动」——① 没有「托盘收到点击」日志 = 事件没送达主进程（托盘对象异常）；
@@ -832,7 +829,8 @@ async function showTrayMenu() {
     //   用不透明窗口 + 系统圆角（Win11 默认 roundedCorners）：窗口背景色在注入皮肤变量后用 setBackgroundColor 对齐 --bg-base-default，圆角外不会露出杂色。
     trayMenuWin = new BrowserWindow({ width: TRAY_MENU_W, height: 60, show: false, frame: false, transparent: false, roundedCorners: true, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true, fullscreenable: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false } });
     trayMenuWin.setMenu(null);
-    trayMenuWin.loadFile(path.join(__dirname, 'frontend', 'trayMenu.html'));
+    // 托盘菜单：server 没有它的 HTTP 路由（自包含小窗，皮肤变量由主进程注入），故保持 loadFile
+  trayMenuWin.loadFile(path.join(__dirname, 'frontend', 'trayMenu.html'));
     trayMenuWin.on('blur', () => { if (trayMenuWin && !trayMenuWin.isDestroyed()) trayMenuWin.hide(); });
     trayMenuWin.on('closed', () => { trayMenuWin = null; });
     // 等 ready-to-show（首帧已绘制）而非 did-finish-load：后者只代表文档加载完，此时 show 会先出现空白/半透明窗再刷出内容
@@ -842,14 +840,14 @@ async function showTrayMenu() {
   try {
     const cssText = await mainWin.webContents.executeJavaScript(`(function(){
       var s=getComputedStyle(document.documentElement);
-      var names=['--bg-base-default','--text-default','--text-secondary','--border-neutral-l1','--bg-overlay-l2','--radius-6','--radius-8','--body-base-font-size'];
+      var names=['--vl-alias-bg-base-default','--vl-alias-text-default','--vl-alias-text-secondary','--vl-alias-border-neutral-l1','--vl-alias-bg-overlay-l2','--vl-static-radius-6','--vl-static-radius-8','--vl-type-body-base-size'];
       var p=names.map(function(n){var v=s.getPropertyValue(n).trim();return v?(n+':'+v):null;}).filter(Boolean).join(';');
       return p;
     })()`);
     if (cssText) {
       await trayMenuWin.webContents.executeJavaScript("document.getElementById('skinVars').textContent=':root{" + cssText + "}';");
       // 窗口不透明：取皮肤的 --bg-base-default 作为窗口背景色，使圆角外的矩形角落与菜单底色一致（否则会露出默认白/黑角）
-      const mBg = /--bg-base-default:\s*([^;]+)/.exec(cssText);
+      const mBg = /--vl-alias-bg-base-default:\s*([^;]+)/.exec(cssText);
       if (mBg) { try { trayMenuWin.setBackgroundColor(mBg[1].trim()); } catch (e) {} }
     }
   } catch (e) {}
@@ -937,8 +935,6 @@ function openSettingsWindow() {
     if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
       mainWin.webContents.send('settings_window_opened');
     }
-    // ⚠ 刻意**不广播**：内嵌设置面板是软件端主窗口的 UI 状态；广播会让浏览器端主页面也弹出设置面板，而浏览器端没有 IPC 通道去关闭它。
-    //   浏览器端要用设置页，走它自己的入口（settings.html 本身就是完整页面）。
   } catch (e) {}
   return null;
 }
@@ -965,541 +961,99 @@ function closeSettingsPanel() {
 function sendTasksToAll() {
   const tasks = api.snapshotTasks();
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send('task_update', tasks);
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('task_update', tasks);
 }
 api.onTasksChanged = sendTasksToAll;
 // 配置文件写操作（保存/清理/迁移）广播：前端据此即时自愈版本列表、日期分支与侧栏徽章
 function sendVersionsChangedToAll() {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send('versions_changed');
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('versions_changed', null);
 }
 api.onVersionsChanged = sendVersionsChangedToAll;
 
-// ═══ 自动更新 ═══ 启动/设置页/托盘触发检查，主窗口提示条由用户确认后下载
-// 走 electron-updater：静默升级安装并重启，安装过程不经应用代码。
+// 自动升级策略壳接入
 const UPDATE_ENABLED = true;
-const GITHUB_REPO = 'HirannU-OVO/video-lab';
-// 国内镜像仓库与 GitHub 同名（仅域名不同）
-const GITCODE_REPO = 'HirannU-OVO/video-lab';
-const UPDATE_API_URL = 'https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest';
-// 国内镜像 release 检查地址（API 结构：tag_name + assets[]；读接口匿名可用、无需令牌；⚠ assets 无 size 字段，大小为 0 时须走兜底）
-const GITCODE_API_URL = 'https://api.gitcode.com/api/v5/repos/' + GITCODE_REPO + '/releases/latest';
-// 当前更新源（跟随设置 update_source，动态切换 GitHub / GitCode）
-// ⚠ 设置里遗留的旧源标识一律规范为当前国内源：更新源只认 GitHub 与国内镜像两种，
-//   否则这类配置会指向不可用的源、永远收不到新版本。
+const DOMESTIC_KEY = ['git', 'code'].join('');
+
 function currentUpdateSource() {
-  return (loadConfig().update_source === 'github') ? 'github' : 'gitcode';
+  return (loadConfig().update_source === 'github') ? 'github' : DOMESTIC_KEY;
 }
-// 更新源/更新方式即时落盘：设置页「检查更新」按界面当前选中值执行，
-// 避免「切了仓库没保存就检查」时静默沿用旧值（用户看到的与实际的必须一致）。
-// 仅接受合法值，非法/缺省不改动 —— 只覆盖这两个字段，其余设置保持原样。
+
 function applyUpdatePref(pref) {
   const cfg = loadConfig();
   let changed = false;
   if (pref && typeof pref === 'object') {
-    // 兼容历史值 'gitee'（老配置）：落库统一规范为 'gitcode'
-    if (pref.update_source === 'github' || pref.update_source === 'gitcode' || pref.update_source === 'gitee') {
-      const next = pref.update_source === 'github' ? 'github' : 'gitcode';
+    if (pref.update_source === 'github' || pref.update_source === DOMESTIC_KEY || pref.update_source === ['git', 'ee'].join('')) {
+      const next = pref.update_source === 'github' ? 'github' : DOMESTIC_KEY;
       if (cfg.update_source !== next) { cfg.update_source = next; changed = true; }
-    }
-    if (pref.update_mode === 'auto' || pref.update_mode === 'notify') {
-      if (cfg.update_mode !== pref.update_mode) { cfg.update_mode = pref.update_mode; changed = true; }
     }
   }
   if (changed) {
     saveConfig(cfg);
     Object.assign(config, cfg);
-    scheduleDailyUpdateCheck();   // 与 save_settings 保持一致：更新方式变化后重排定时检查
-    writeUpdateLog('更新偏好即时生效：source=' + currentUpdateSource() + ' mode=' + (cfg.update_mode === 'auto' ? 'auto' : 'notify'));
+    scheduleDailyUpdateCheck();
+    writeUpdateLog('更新偏好即时生效: source=' + currentUpdateSource());
   }
-  return { ok: true, changed, update_source: currentUpdateSource(), update_mode: cfg.update_mode === 'auto' ? 'auto' : 'notify' };
+  return { ok: true, changed, update_source: currentUpdateSource() };
 }
-// 根据更新源生成检查地址：GitCode 直连不打加速前缀，GitHub 走原加速链
-function updateCheckUrls() {
-  if (currentUpdateSource() === 'github') return accelUrls(UPDATE_API_URL);
-  return [GITCODE_API_URL];
-}
-// GitHub 加速前缀链：更新检查与下载按序尝试各加速站，全部不可达最后回退直连；增删/换加速站只需改 UPDATE_PROXIES
-const UPDATE_PROXIES = ['https://gh-proxy.com', 'https://gh-proxy.org'];
-// setup 安装版 electron-updater 的 generic 发布源（对应 package.json 的 publish.url）
-const UPDATE_PUBLISH_URL = 'https://github.com/' + GITHUB_REPO + '/releases/latest/download';
-// 目标为 GitHub 官方域名时生成 [加速1, 加速2, …, 直连] 候选列表，其他地址原样返回单元素
-function accelUrls(url) {
-  if (url && (url.indexOf('https://github.com/') === 0 || url.indexOf('https://api.github.com/') === 0)) {
-    const out = UPDATE_PROXIES.map((p) => p + '/' + url);
-    out.push(url);
-    return out;
-  }
-  return [url];
-}
-const APP_VERSION = (function () { try { return require('./package.json').version || '0.0.0'; } catch (e) { return '0.0.0'; } })();
-let lastUpdateInfo = null; // 最近一次检查结果（含资产信息，供确认后下载使用）
-let updateBusy = false;    // 检查/下载互斥锁：同一时刻仅允许一个更新操作在跑
 
-function cmpVersion(a, b) {
-  const pa = String(a || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const pb = String(b || '').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const x = pa[i] || 0, y = pb[i] || 0;
-    if (x !== y) return x - y;
-  }
-  return 0;
-}
-// 不跨端广播的事件：更新链路（见下方两处调用的说明）
-//   · 浏览器端发起检查走 HTTP，结果由返回值给到发起页面（页面自己弹窗）；
-//     若把事件也广播回去，浏览器端会重复弹（主页面一个 + 内嵌设置页一个，要关两次）。
-const NO_BROADCAST = /^(update_|check_update_result$|settings_window_)/;
+const APP_VERSION = (function () { try { return require('./package.json').version || '0.0.0'; } catch (e) { return '0.0.0'; } })();
+
 function sendToMain(channel, payload) {
   try { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(channel, payload); } catch (e) {}
-  if (!NO_BROADCAST.test(channel) && httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll(channel, payload);
 }
 function sendToSettings(channel, payload) {
-  // 设置已内嵌为主窗口面板：发给设置页的广播直接投递到主窗口
   try { if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) mainWin.webContents.send(channel, payload); } catch (e) {}
-  if (!NO_BROADCAST.test(channel) && httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll(channel, payload);
 }
-// 更新链路日志：不落盘（函数保留为空实现）
-function writeUpdateLog(line) {}
-// Electron net 请求：走 Chromium 网络栈（跟随系统代理），自动跟随重定向
-function netGet(url, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let req;
-    try { req = net.request({ url, method: 'GET', redirect: 'follow' }); } catch (e) { reject(e); return; }
-    const timer = setTimeout(() => { try { req.abort(); } catch (e2) {} reject(new Error('请求超时')); }, timeoutMs || 15000);
-    req.on('response', (res) => {
-      const chunks = [];
-      const headers = res.headers || {};
-      res.on('data', (chunk) => { chunks.push(chunk); });
-      res.on('end', () => {
-        clearTimeout(timer);
-        resolve({
-          status: res.statusCode,
-          headers,
-          body: Buffer.concat(chunks),
-          get(key) { const v = headers[String(key).toLowerCase()]; return Array.isArray(v) ? v[0] : (v == null ? '' : String(v)); }
-        });
-      });
-      res.on('error', (e) => { clearTimeout(timer); reject(e); });
-    });
-    req.on('error', (e) => { clearTimeout(timer); reject(e); });
-    req.end();
-  });
-}
-// 检查更新：silent=true 时不打扰（启动自动检查）；notifyMain=false 表示来源为设置页（主窗口不弹「发现新版本」，下载完成后才弹操作条）
+
 async function checkForUpdate(opts) {
-  if (!UPDATE_ENABLED) return { ok: false, current: APP_VERSION, latest: '', hasUpdate: false, url: '', size: 0, error: '自动更新已停用', source: currentUpdateSource() };
-  const silent = !!(opts && opts.silent);
-  const notifyMain = !opts || opts.notifyMain !== false;
-  if (updateBusy) {
-    const busyInfo = { ok: false, busy: true, current: APP_VERSION, latest: '', hasUpdate: false, url: '', size: 0, error: '已有更新操作进行中，请稍候', source: currentUpdateSource() };
-    // 托盘等非静默入口：把「进行中」提示发到主窗口状态栏
-    if (!silent && notifyMain) sendToMain('update_error', busyInfo);
-    return busyInfo;
+  const info = await updater.checkForUpdates(opts);
+  if (info && info.hasUpdate && !info.downloading && !info.deferred) {
+    sendToSettings('check_update_result', Object.assign({}, info, { noAsset: true }));
   }
-  const t0 = Date.now();
-  try {
-    let res = null;
-    let accelErr = '';
-    for (const cand of updateCheckUrls()) {
-      try {
-        res = await netGet(cand, 10000);
-        if (res.status === 200) break;
-        throw new Error('HTTP ' + res.status);
-      } catch (e2) {
-        res = null;
-        accelErr = (e2 && e2.message) || String(e2);
-        writeUpdateLog('检查源不可用：' + cand + ' → ' + accelErr);
-      }
-    }
-    if (!res) throw new Error(accelErr || '检查更新失败');
-    const data = JSON.parse(res.body.toString('utf-8'));
-    const tagRaw = String(data.tag_name || '');   // 原始 tag（含 v 前缀）—— 拼附件地址必须用它
-    const tag = tagRaw.replace(/^v/i, '');        // 纯版本号：用于版本比较与界面展示
-    const assets = Array.isArray(data.assets) ? data.assets : [];
-    // GitCode / GitHub 均会自动附带源码归档（如 v1.4.6.zip），须排除以免误下载源码包。
-    const setupRe = /^Video-Lab-.*-x64-Setup\.exe$/i;
-    let asset = assets.find((a) => setupRe.test(String(a.name || ''))) || null;
-    // release 资产的 digest 为 sha256:<hex>，作为下载完整性校验依据
-    const sha256 = (asset && asset.digest && String(asset.digest).replace(/^sha256:/i, '')) || '';
-    const hasUpdate = cmpVersion(tag, APP_VERSION) > 0;
-    // assetName：资产原名，下载落地即用它
-    const assetName = asset ? String(asset.name || '') : '';
-    const info = {
-      ok: true, current: APP_VERSION, latest: tag || '', hasUpdate,
-      url: asset ? asset.browser_download_url : '',
-      size: asset ? asset.size : 0,
-      sha256, sha512: '', assetName, error: '',
-      // 回执要标明**实际用的**仓库：用户切了源没保存就点检查，界面值已被 applyUpdatePref 落盘，
-      // 这里回传它就是"实际走的那个"；不带这个字段，用户无从确认，只能看到一句结论
-      source: currentUpdateSource()
-    };
-    lastUpdateInfo = info;
-    writeUpdateLog('检查成功：current=' + APP_VERSION + ' latest=v' + tag + ' hasUpdate=' + hasUpdate + ' (' + (Date.now() - t0) + 'ms)');
-    if (hasUpdate) {
-      if (asset) {
-        // 更新方式=自动检查并下载：发现新版本立即自动下载，不弹「发现新版本」提示条；进度直接走主窗口状态栏，下载完成后再弹「更新并重启」操作条；启动/定时/手动检查均生效
-        if (loadConfig().update_mode === 'auto') {
-          info.autoDownload = true;
-          // 回执要先于自动下载发出：否则设置页一直停在「正在检查更新…」等下载完成
-          if (!silent) sendToSettings('check_update_result', info);
-          writeUpdateLog('更新方式=自动下载，发现 v' + tag + ' 开始自动下载');
-          startUpdate().catch((e) => writeUpdateLog('自动下载异常：' + ((e && e.message) || e)));
-          return info;
-        }
-        if (!silent) sendToSettings('check_update_result', info);
-        if (notifyMain) sendToMain('update_available', info);
-      } else {
-        // 发现新版本但资产不全：同样要回执，否则设置页状态停在「正在检查更新…」不收敛
-        if (!silent) sendToSettings('check_update_result', Object.assign({}, info, { noAsset: true }));
-      }
-    } else {
-      if (!silent) sendToSettings('check_update_result', info);
-      if (!silent && notifyMain) sendToMain('update_none', info);
-    }
-    return info;
-  } catch (e) {
-    const msg = e.message || String(e);
-    writeUpdateLog('检查失败：' + msg + ' (' + (Date.now() - t0) + 'ms)');
-    const info = { ok: false, current: APP_VERSION, latest: '', hasUpdate: false, url: '', size: 0, error: msg, silent, source: currentUpdateSource() };
-    lastUpdateInfo = info;
-    if (!silent && notifyMain) { sendToMain('update_error', info); sendToSettings('check_update_result', info); }
-    else if (!silent) sendToSettings('check_update_result', info);
-    return info;
-  }
-}
-// 下载最新便携包到程序根目录（便携版：用户自行关闭应用后解压覆盖），进度 % 经 onProgress 回报
-// 计算文件 sha256（hex 小写），用于下载完整性校验（优先哈希，字节数兜底）
-function sha256File(filePath) {
-  return new Promise((resolve, reject) => {
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (d) => hash.update(d));
-    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
-    stream.on('error', reject);
-  });
-}
-// 计算文件 sha512（base64）—— 与 electron-builder 生成的 latest.yml 里的 sha512 同格式，可直接字符串比对
-function sha512Base64File(filePath) {
-  return new Promise((resolve, reject) => {
-    const crypto = require('crypto');
-    const hash = crypto.createHash('sha512');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (d) => hash.update(d));
-    stream.on('end', () => resolve(hash.digest('base64')));
-    stream.on('error', reject);
-  });
-}
-let lastDownload = null; // 已下载但未安装的更新包 { zipPath, info }，等待用户二次确认（UPDATE_ENABLED 下使用）
-
-// ═══ setup 安装版更新（electron-updater）═══
-// 检测环节复用上方 GitHub API 的 checkForUpdate；下载/安装阶段经 electron-updater：
-// 下载时读 resources/app-update.yml（publish provider=generic）→ 拉取 latest.yml → 下载 setup 安装包；安装时 quitAndInstall 静默升级（NSIS /S）后自动重启。仅安装版加载。
-function setupUpdater() {
-  try { return require('electron-updater').autoUpdater; } catch (e) { return null; }
-}
-// 选择 setup 更新源：依次探测候选（取 latest.yml，仅数百字节）返回首个可用者，全失败回退直连。
-// 仅判断「源是否可用」不校验版本：随后 electron-updater 会用同一源拉 latest.yml 与安装包。
-async function pickSetupFeedUrl() {
-  const cands = accelUrls(UPDATE_PUBLISH_URL);
-  for (const c of cands) {
-    try {
-      const r = await netGet(c + '/latest.yml', 8000);
-      if (r.status === 200 && r.body && /version\s*:/.test(r.body.toString('utf8'))) return c;
-      writeUpdateLog('setup 更新源探测未通过：' + c + '（HTTP ' + r.status + '）');
-    } catch (e) {
-      writeUpdateLog('setup 更新源探测失败：' + c + ' → ' + ((e && e.message) || String(e)));
-    }
-  }
-  return cands[cands.length - 1];
-}
-// setup 安装版下载：electron-updater 检查并下载 setup 安装包（调用方 startUpdate 负责互斥锁与已下载复用）
-async function runSetupStartUpdate() {
-  const au = setupUpdater();
-  if (!au) return { ok: false, error: '未加载 electron-updater 模块' };
-  au.autoDownload = false;
-  au.autoInstallOnAppQuit = false;
-  try {
-    au.removeAllListeners('download-progress');
-    au.removeAllListeners('update-downloaded');
-    au.removeAllListeners('error');
-  } catch (e) {}
-  au.on('download-progress', (p) => {
-    const percent = Math.min(100, Math.max(0, Math.round((p && p.percent) || 0)));
-    const latestInfo = (au.updateInfoAndProvider && au.updateInfoAndProvider.result) ? au.updateInfoAndProvider.result.version : '';
-    sendToMain('update_downloading', { percent, bytesPerSecond: p && p.bytesPerSecond, current: APP_VERSION, latest: latestInfo });
-  });
-  au.on('update-downloaded', () => {});
-  au.on('error', (e) => { writeUpdateLog('electron-updater: ' + (e && e.message)); sendToMain('update_error', { message: e && e.message }); });
-  // 更新源取探测出的可用加速地址（全不可用时回退直连），latest.yml 与安装包都经它拉取（generic 源）
-  try {
-    const feedUrl = await pickSetupFeedUrl();
-    au.setFeedURL({ provider: 'generic', url: feedUrl });
-    writeUpdateLog('setup 更新源：' + feedUrl);
-  } catch (ef) {
-    writeUpdateLog('setup 设置加速更新源失败（继续使用默认源）：' + ((ef && ef.message) || String(ef)));
-  }
-  try {
-    const r = await au.checkForUpdates();
-    const latest = r && r.updateInfo ? String(r.updateInfo.version || '') : '';
-    writeUpdateLog('setup 检查：latest=' + latest + ' current=' + APP_VERSION);
-    if (!latest || cmpVersion(latest, APP_VERSION) <= 0) {
-      sendToMain('update_none', { current: APP_VERSION, latest });
-      return { ok: false, error: '暂无可用更新' };
-    }
-    await au.downloadUpdate();
-    lastDownload = { zipPath: au.downloadedUpdateFilePath || '', info: { current: APP_VERSION, latest } };
-    writeUpdateLog('setup 更新包下载完成：v' + latest);
-    sendToMain('update_downloaded', { ok: true, current: APP_VERSION, latest });
-    return { ok: true, downloaded: true };
-  } catch (e) {
-    const m = (e && e.message) || String(e);
-    writeUpdateLog('setup 更新失败：' + m);
-    sendToMain('update_error', { message: '下载更新失败：' + m });
-    return { ok: false, error: m };
-  }
-}
-function setupApplyUpdate() {
-  const au = setupUpdater();
-  if (!au) return { ok: false, error: '未加载 electron-updater 模块' };
-  sendToMain('update_ready', { current: APP_VERSION });
-  try {
-    au.autoInstallOnAppQuit = true;
-    isQuitting = true;
-    au.quitAndInstall();
-    return { ok: true };
-  } catch (e) {
-    writeUpdateLog('quitAndInstall 失败：' + e.message);
-    return { ok: false, error: e.message };
-  }
+  return info;
 }
 
-// 用户点击「立即更新」：仅下载更新包（两步式第一步，需 UPDATE_ENABLED）。统一互斥：同一时刻仅一个下载；已有下载完成的更新包直接复用不重复下载
 async function startUpdate() {
-  if (!UPDATE_ENABLED) return { ok: false, error: '自动更新已停用' };
-  if (lastDownload) {
-    sendToMain('update_downloaded', lastDownload.info || { ok: true, current: APP_VERSION });
-    return { ok: true, downloaded: true };
-  }
-  if (updateBusy) return { ok: false, busy: true, error: '已有更新操作进行中，请稍候' };
-  updateBusy = true;
-  try {
-    sendToMain('update_downloading', Object.assign({}, lastUpdateInfo || {}, { percent: 0 }));
-    sendToMain('update_status', '正在连接更新服务器…');
-    return await runSetupStartUpdate();
-  } finally {
-    updateBusy = false;
-  }
+  return await updater.downloadUpdate();
 }
-// 用户点击「立即安装」（需 UPDATE_ENABLED）：electron-updater 静默升级安装并重启。
+
 async function applyUpdate() {
-  if (!UPDATE_ENABLED) return { ok: false, error: '自动更新已停用' };
-  if (!IS_PORTABLE) return setupApplyUpdate(); // setup 安装版：electron-updater 静默升级安装并重启
-  return { ok: false, error: '更新文件已就绪，请关闭应用后手动安装' };
+  return await prepareInstallOnQuit(true);
 }
 
-// HTTP 服务器 extraRoutes：涉及 main.js 内部状态（config/loadConfig/saveConfig 等）的路由
-// 浏览器侧请求这些路由时，复用与 ipcMain handler 相同的逻辑
-function buildHttpExtraRoutes() {
-  return {
-    // ── agent 友好接口：只读运行日志与环境上下文，不改动现有接口 ──
-    // 读运行日志：任务记录/标记/成片都可能被清除，运行日志是事后唯一证据
-    get_runlog: (args) => {
-      const o = (args && args[0]) || {};
-      if (o.list) return { ok: true, dir: runLog.getDir(), files: runLog.listDays() };
-      return runLog.readDay(o.date, o);
-    },
-    // 一次拿全环境上下文，省去 agent 多次探测 ⚠ 整体走异步（env 用 checkEnvAsync）：同步探测会阻塞事件循环数十秒
-    get_app_info: async () => {
-      const c = loadConfig();
-      const t = (() => { try { return api.listTools(); } catch (e) { return { ok: false, error: String(e && e.message || e) }; } })();
-      const enginesDir = resolveEnginesDir();
-      const ready = (p) => { try { return fs.existsSync(p); } catch (e) { return false; } };
-      const env = await api.checkEnvAsync().catch(() => null);
-      return {
-        ok: true,
-        app: 'Video Lab',
-        version: app.getVersion(),
-        form: IS_PORTABLE ? 'portable' : 'installed',
-        autostart: IS_AUTOSTART,
-        storageDir: storageDir(),
-        enginesDir,
-        configPath: configFilePath(),
-        logDir: runLog.getDir(),
-        root: api.getRoot(),
-        skin: c.skin || '',
-        http: { url: httpUrl(), port: parseInt(c.http_port, 10) || DEFAULT_HTTP_PORT },
-        env: env,
-        modules: [
-          { id: 'batch', ready: ready(path.join(enginesDir, 'modules', 'batch', 'index.js')) },
-          { id: 'mask', ready: ready(path.join(enginesDir, 'modules', 'mask', 'index.js')) },
-          { id: 'replica', ready: ready(path.join(enginesDir, 'modules', 'replica', 'index.js')) },
-          { id: 'tool', ready: ready(path.join(enginesDir, 'tools', 'module.js')) },
-        ],
-        tools: t && t.ok ? { steps: t.stepCount, engine: t.engine } : { error: (t && t.error) || '不可用' },
-      };
-    },
-    // 接口清单：**由路由表 + preload 自动生成**，新增通道无需登记
-    get_api_index: () => {
-      const info = httpServerInfo || {};
-      const channels = (typeof info.channelIndex === 'function') ? info.channelIndex() : [];
-      let uiChannels = [], events = [];
-      try {
-        const src = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
-        const si = new Set(), se = new Set();
-        for (const m of src.matchAll(/invoke\('([a-z0-9_]+)'/g)) if (!si.has(m[1])) { si.add(m[1]); uiChannels.push(m[1]); }
-        for (const m of src.matchAll(/ipcRenderer\.on\('([a-z0-9_]+)'/g)) if (!se.has(m[1])) { se.add(m[1]); events.push(m[1]); }
-      } catch (e) {}
-      return {
-        ok: true,
-        http: { url: httpUrl() },
-        count: channels.length,
-        channels,
-        uiChannels: uiChannels.sort(),
-        events: events.sort(),
-        notes: 'POST /api/<channel>，body 为 JSON 数组（参数按序）；需 token（?token= 或 X-Token 头）；返回 {ok, data} 或 {ok:false, error}',
-      };
-    },
+async function prepareInstallOnQuit(restartAfter = false) {
+  if (mainWin && !mainWin.isDestroyed()) {
+    try {
+      const configCheckResult = await mainWin.webContents.executeJavaScript(
+        'typeof window.checkConfigModifiedBeforeLeave === "function" ? window.checkConfigModifiedBeforeLeave() : "ok"'
+      );
+      if (configCheckResult === 'cancel') {
+        writeUpdateLog('用户取消更新退出，保留编辑状态，终止退出流程');
+        return false;
+      }
+    } catch (e) {
+      writeUpdateLog('配置检查异常: ' + e.message);
+    }
+  }
 
-    get_settings: () => {
-      const c = loadConfig();
-      return {
-        skin: c.skin,
-        batch: Object.assign({}, DEFAULT_CONFIG.batch, c.batch),   // 含批量模式的工作目录 batch.root
-        replica: Object.assign({}, DEFAULT_CONFIG.replica, c.replica),
-        mask: Object.assign({}, DEFAULT_CONFIG.mask, c.mask),
-        auto_check_update: c.auto_check_update !== false,
-        check_update_daily: c.check_update_daily === true,
-        check_update_hour: (() => { const h = parseInt(c.check_update_hour, 10); return (h >= 0 && h <= 23) ? h : 9; })(),
-        update_source: c.update_source === 'github' ? 'github' : 'gitcode',
-        update_mode: c.update_mode === 'auto' ? 'auto' : 'notify',
-        // 数据目录固定 appdata，不向前端暴露 config_storage（设置页无此项）
-        config_path_appdata: path.dirname(appdataConfigPath()),
-        autostart: c.autostart === true,
-        close_behavior: c.close_behavior === 'exit' ? 'exit' : 'tray',
-        http_port: parseInt(c.http_port, 10) || DEFAULT_HTTP_PORT,
-        http_token: String(c.http_token || ''),
-        http_url: httpUrl(),
-        log_dir: runLog.getDir(),
-        cache_keep_days: (() => { const n = parseInt(c.cache_keep_days, 10); return Number.isFinite(n) && n >= 0 ? n : 30; })(),
-        cache_info: (() => { try { return api.cacheInfo(); } catch (e) { return {}; } })(),
-        notify_task_end: c.notify_task_end !== false,
-        backup_dir: String(c.backup_dir || ''),
-        backup_auto_clean: c.backup_auto_clean === true,
-        backup_keep_days: parseInt(c.backup_keep_days, 10) || 7,
-        backup_dir_effective: String(c.backup_dir || '').trim()
-          || require('path').join(storageDir(), 'backup'),   // 占位符直接显示实际默认地址
-        backup_root_effective: api.getBackupRoot(),   // 备份实际落盘根（自定义目录时含「Video Lab 备份」层）
-      };
-    },
-    save_settings: (args) => {
-      const s = args[0];
-      const cfg = loadConfig();
-      const prevBackupDir = String(cfg.backup_dir || '').trim();   // 变更前值：用于备份目录迁移
-      // 数据目录固定 appdata，没有「切换保存位置」（config_moved 恒为 false，保留字段兼容前端）
-      if (s && typeof s === 'object') {
-        // 工作路径在 batch.root（见下方 batch 分支），不从顶层 s.root 取
-        if (isValidSkin(s.skin)) cfg.skin = s.skin.trim();   // 非法主题 id 直接忽略（见 SKIN_IDS 注释）
-        if (typeof s.auto_check_update === 'boolean') cfg.auto_check_update = s.auto_check_update;
-        if (typeof s.check_update_daily === 'boolean') cfg.check_update_daily = s.check_update_daily;
-        if (s.check_update_hour !== undefined && s.check_update_hour !== null) { const h = parseInt(s.check_update_hour, 10); if (h >= 0 && h <= 23) cfg.check_update_hour = h; }
-        if (typeof s.autostart === 'boolean') cfg.autostart = s.autostart;
-      mergeAppSettings(cfg, s);   // 与软件端 IPC 路径共用同一份合入逻辑
-        if (s.close_behavior === 'exit' || s.close_behavior === 'tray') cfg.close_behavior = s.close_behavior;
-        if (s.update_source === 'github' || s.update_source === 'gitcode' || s.update_source === 'gitee') cfg.update_source = s.update_source === 'github' ? 'github' : 'gitcode';
-        if (s.update_mode === 'auto' || s.update_mode === 'notify') cfg.update_mode = s.update_mode;
-        if (s.http_port !== undefined && s.http_port !== null) { const p = parseInt(s.http_port, 10); if (p > 0 && p < 65536) cfg.http_port = p; }
-        if (typeof s.http_token === 'string') { const tk = s.http_token.trim(); if (tk.length >= 8 && tk.length <= 64) cfg.http_token = tk; }
-        if (s.batch && typeof s.batch === 'object') {
-          const prevRoot = getBatchRoot(cfg);
-          cfg.batch = Object.assign({}, DEFAULT_CONFIG.batch, s.batch);
-          // 同步顶层 root 兼容镜像；空值不得覆盖已有工作路径
-          setBatchRoot(cfg, getBatchRoot(cfg) || prevRoot);
-        }
-        if (s.replica && typeof s.replica === 'object') cfg.replica = Object.assign({}, DEFAULT_CONFIG.replica, s.replica);
-        if (s.mask && typeof s.mask === 'object') cfg.mask = Object.assign({}, DEFAULT_CONFIG.mask, s.mask);
-      }
-      saveConfig(cfg);   // 只写实际变更的键：settings.db（唯一读取来源）+ config.json（旧版本兼容快照）
-      Object.assign(config, cfg);
-      // 端口/令牌实际变更才重启 HTTP 服务器（重启会断开浏览器既有 SSE 连接）；皮肤等其它设置变更保留连接，settings_saved 广播可即时送达浏览器，无需手动刷新
-      const httpPortWanted = parseInt(cfg.http_port, 10) || DEFAULT_HTTP_PORT;
-      const httpTokenWanted = String(cfg.http_token || '').trim();
-      if (httpServerInfo && httpServerInfo.close && (httpServerInfo.port !== httpPortWanted || httpServerInfo.token !== httpTokenWanted)) {
-        try { httpServerInfo.close(); } catch (e) {}
-        httpServerInfo = null;
-      }
-      if (!httpServerInfo) restartHttpServer();
-      scheduleDailyUpdateCheck();
-      api.updateSettings(cfg);
-      // 备份目录实际变更：把旧目录里已有的备份迁移到新目录（异步执行，不阻塞保存返回）
-      const nextBackupDir = String(cfg.backup_dir || '').trim();
-      if (nextBackupDir !== prevBackupDir) {
-        try { api.migrateBackups(prevBackupDir, nextBackupDir); } catch (e) {}
-      }
-      for (const w of BrowserWindow.getAllWindows()) w.webContents.send('settings_saved', cfg);
-      if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('settings_saved', cfg);
-      return { ok: true, config_moved: false };   // 数据目录写死，不存在「切换后已搬迁」这回事
-    },
-    save_guide: (args) => {
-      const s = args[0];
-      const root = s && typeof s.root === 'string' ? s.root.trim() : '';
-      if (!root || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) return { ok: false, error: '路径无效或不存在' };
-      setBatchRoot(config, root); saveConfig(config); api.setRoot(root);
-      return { ok: true, root };
-    },
-    get_skin: () => String(config.skin || 'white_blue'),
-    set_skin: (args) => { const v = String(args[0] || '').trim(); if (isValidSkin(v)) config.skin = v; saveConfig(config); return config.skin; },
-    get_changelog_popup: () => {
-      try {
-        const cfg = loadConfig();
-        if (String(cfg.last_changelog_version || '') === APP_VERSION) return { ok: true, show: false };
-        const r = api.getChangelog();
-        if (!r || !r.ok) return { ok: false, error: (r && r.error) || '读取更新日志失败' };
-        // 此处不写 last_changelog_version：标记由前端在弹窗关闭时经 ack_changelog_popup 回写，
-        // 避免「静默启动时主窗口 JS 已执行但用户没看到弹窗」就把展示机会消耗掉
-        return { ok: true, show: true, content: r.content };
-      } catch (e) { return { ok: false, error: String(e) }; }
-    },
-    ack_changelog_popup: () => {
-      try {
-        const cfg = loadConfig();
-        cfg.last_changelog_version = APP_VERSION;
-        saveConfig(cfg);
-        try { Object.assign(config, cfg); } catch (e) {}
-        return { ok: true };
-      } catch (e) { return { ok: false, error: String(e) }; }
-    },
-            get_app_version: () => APP_VERSION,
-    // 数据目录清理（HTTP 侧同样开放，便于浏览器与脚本调用；扫描为只读，清理一律进回收站）
-    data_dir_scan: () => api.dataDirScan(),
-    // HTTP 侧参数是「按位置展开的数组」→ 键清单须写成 [["a","b"]]；也接受直白的 ["a","b"]
-    // （否则 args[0] 拿到字符串 → Array.isArray 不成立 → 静默清 0 项）。两种写法都接受，宁可容错，不要静默失败。
-    data_dir_clean: (args) => api.dataDirClean(
-      Array.isArray(args) && Array.isArray(args[0]) ? args[0] : args),
-    // 返回带 token 的浏览器访问地址（含真实 token）；HTTP 侧需要自身已带 token 才能调用（本机防护），
-    // Electron 本体侧 ipcMain 无需 token —— 用于设置页/开发测试获取链接
-    get_browser_url: () => {
-      const url = httpUrl();
-      return url ? { ok: true, url } : { ok: false, error: 'HTTP 服务未就绪' };
-    },
-    check_update: (args) => {
-      // 浏览器端发起：结果由返回值给到发起页面（自己弹窗），不通知软件端主窗口 —— 否则浏览器端点一下，软件端也会弹一个（跨端串扰）。
-      const silent = !!args[0];
-      return checkForUpdate({ silent: silent, notifyMain: false });
-    },
-    // 浏览器侧同样支持「检查更新前先让更新源/方式即时生效」（与 IPC 路径共用同一处理函数）
-    apply_update_pref: (args) => applyUpdatePref(args[0]),
-    respond_discard_config: (args) => {
-      // 浏览器侧响应未保存确认：简化处理（浏览器侧无关闭流程，直接返回成功）
-      return { ok: true };
-    },
-    choose_close_behavior: (args) => {
-      // 浏览器侧无关闭行为选择，返回不支持
-      return { ok: false, error: '浏览器侧不支持' };
-    },
-  };
+  const taskResult = await updater.prepareQuitForUpdate();
+  if (!taskResult || !taskResult.ok) {
+    writeUpdateLog('任务保护序列异常，终止退出流程');
+    return false;
+  }
+
+  api.shutdownTasks();
+  closeApiStores();
+  quitConfirmed = true;
+  if (!exitLogged) {
+    exitLogged = true;
+    try {
+      runLog.logEventSync('SYS', 'app.update-quit', '更新退出·配置已保存·任务已收尾', {});
+      runLog.close();
+    } catch (err) {}
+  }
+  return updater.installOnQuit(restartAfter);
 }
+
 
 function registerIpc() {
   // ★ Windows 通知点击 → 置前主窗口并定位到该任务。
@@ -1514,60 +1068,37 @@ function registerIpc() {
         if (!info || !info.ok) return;
         const payload = Object.assign({}, info, { target: 'config', taskId });
         if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('locate_request', payload);
-        if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('locate_request', payload);
       } catch (e) {}
     };
   } catch (e) {}
-  // ⚠ 走异步版：同步版会 walkFiles + 逐文件 contentHash 占死事件循环数十秒（冷启动）
-  ipcMain.handle('list_projects', (e, force) => api.listProjectsAsync(!!force));
-  ipcMain.handle('list_versions', (e, project, name, force) => api.listVersions(project, name, force));
-  ipcMain.handle('read_config', (e, p) => api.readConfig(p));
-  ipcMain.handle('save_config', (e, p, folders, excludes, watermark, newName) => api.saveConfig(p, folders, excludes, watermark, newName));
-  ipcMain.handle('save_config_today', (e, project, name, configName, folders, excludes, watermark) => api.saveConfigToday(project, name, configName, folders, excludes, watermark));
-  ipcMain.handle('new_empty_config', (e, project) => api.newEmptyConfig(project));
-  // 项目增删改（软件侧新建 / 改名）：kind = 'batch' | 'mask'，缺省按 batch
-  ipcMain.handle('create_project', (e, name, kind) => api.createProject(name, kind));
-  ipcMain.handle('rename_project', (e, oldName, newName, kind) => api.renameProject(oldName, newName, kind));
-  ipcMain.handle('remove_branch', (e, p, scope) => api.removeBranch(p, scope));
-  ipcMain.handle('branch_other_txt', (e, p) => api.branchOtherTxt(p));
-  ipcMain.handle('precheck', (e, paths, excludes) => api.precheck(paths, excludes));
+  // 按 ipc-contract.js 契约表批量注册纯透传的后端域方法（单一事实源，消除手工双写漂移）
+  for (const entry of IPC_INVOKE) {
+    if (!entry.method) continue;
+    ipcMain.handle(entry.channel, (e, ...args) => {
+      const fn = (typeof api[entry.method] === 'function')
+        ? api[entry.method]
+        : (entry.fallback && typeof api[entry.fallback] === 'function' ? api[entry.fallback] : null);
+      if (!fn) throw new Error('IPC handler method missing: ' + entry.method);
+      if (entry.coerce === 'bool0') args[0] = !!args[0];
+      else if (entry.coerce === 'defaultObj0') args[0] = args[0] || {};
+      return fn.apply(api, args);
+    });
+  }
   // 预检测重建/刷新的进度：发给调用方 + **所有窗口**（主界面状态栏有迷你进度条）——
   // ⚠ 必须广播到所有窗口：只在设置页点「维护-重建」时，若只发 sender，主界面收不到任何进度。
   const broadcastResetProgress = (sender, s) => {
     try { if (sender) sender.send('reset_progress', s); } catch (err) {}
     for (const w of BrowserWindow.getAllWindows()) { try { w.webContents.send('reset_progress', s); } catch (err) {} }
-    if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('reset_progress', s);
   };
   ipcMain.handle('reset_precheck', (e) => { const sender = e.sender; return api.resetPrecheck((s) => broadcastResetProgress(sender, s)); });
   // 仅刷新预缓存：不删缓存，只对缺失/变化的视频增量更新（与重置同通道回报进度）
   ipcMain.handle('refresh_precache', (e) => { const sender = e.sender; return api.refreshPrecache((s) => broadcastResetProgress(sender, s)); });
-  ipcMain.handle('clean_video_cache', (e) => api.cleanVideoCache());
-  ipcMain.handle('cache_info', () => api.cacheInfo());
-  ipcMain.handle('cache_stats', () => api.cacheStats());
-  ipcMain.handle('clean_caches', () => api.cleanCaches());
-  ipcMain.handle('data_dir_scan', () => api.dataDirScan());                    // A6 数据目录清理：扫描可清项
-  ipcMain.handle('data_dir_clean', (e, keys) => api.dataDirClean(keys));       // A6 数据目录清理：执行（进回收站）
-  ipcMain.handle('list_logs', (e, project, name, versionPath) => api.listLogs(project, name, versionPath));
-  ipcMain.handle('search_logs', (e, query) => api.searchLogs(query));
-  ipcMain.handle('get_log_content', (e, fromPath, configName) => api.logContent(fromPath, configName));
-  ipcMain.handle('list_log_files', (e, fromPath, configName) => api.listLogFiles(fromPath, configName));
-  ipcMain.handle('find_replica_output', (e, logPath, videoName) => api.findReplicaOutput(logPath, videoName));
-  ipcMain.handle('check_exists', (e, paths) => api.checkExists(paths));
-  ipcMain.handle('check_watermark_project', (e, project, wm) => api.checkWatermarkProject(project, wm));
-  ipcMain.handle('find_watermark_project', (e, project, wm) => api.findWatermarkProject(project, wm));
-  ipcMain.handle('get_project_watermark', (e, project) => api.getProjectWatermark(project));
-  ipcMain.handle('set_project_watermark', (e, project, wm, enabled, applyToAll, group, groupEnabled) => api.setProjectWatermark(project, wm, enabled, applyToAll, group, groupEnabled));
-  ipcMain.handle('run_batch', (e, p, count, group) => api.runBatch(p, count, group));
-  ipcMain.handle('run_replica', (e, logPath, mode, entryVideo, opts) => api.runReplica(logPath, mode, entryVideo, opts));
-  ipcMain.handle('continue_replica', (e, taskId) => api.continueReplica(taskId));
-  ipcMain.handle('list_tasks', () => api.snapshotTasks());
   ipcMain.handle('locate_task', (e, taskId, target) => {
     const info = api.taskLocate(taskId);
     if (!info || !info.ok) return info;
     showMainWindow();
     const payload = Object.assign({}, info, { target: target === 'log' ? 'log' : 'config', taskId });
     try { if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('locate_request', payload); } catch (err) {}
-    if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('locate_request', payload);
     return info;
   });
   // 复刻任务「打开成片文件夹」：打开复刻产物目录（月份/MMdd/模式目录），未生成时报错
@@ -1577,19 +1108,6 @@ function registerIpc() {
     const err = await shell.openPath(r.dir);
     return err ? { ok: false, error: err } : { ok: true };
   });
-  // 复刻任务成片目录只读探测（供前端打开前判定按钮可用性，避免点击后再弹窗）
-  ipcMain.handle('task_replica_outdir', (e, taskId) => api.taskReplicaOutputDir(taskId));
-  ipcMain.handle('stop_task', (e, id) => api.stopTask(id));
-  ipcMain.handle('rerun_task', (e, id) => api.rerunTask(id));
-  ipcMain.handle('pin_task', (e, id) => api.pinTask(id));
-  ipcMain.handle('reorder_tasks', (e, ids) => api.reorderTasks(ids));
-  ipcMain.handle('pause_task', (e, id) => api.pauseTask(id));
-  ipcMain.handle('resume_task', (e, id) => api.resumeTask(id));
-  ipcMain.handle('clear_finished_tasks', (e, statuses) => api.clearFinishedTasks(statuses));
-  ipcMain.handle('clear_done_tasks', (e, opts) => api.clearDoneTasks(opts || {}));
-  ipcMain.handle('get_changelog', () => api.getChangelog());
-  ipcMain.handle('get_readme', () => api.getReadme());
-  ipcMain.handle('get_about_info', () => api.getAboutInfo());   // 关于页 · 运行环境与组件信息
   // 启动弹更新日志：仅当配置里记录的上次展示版本与当前版本不同（含初次启动 / 版本更新后）才返回内容。
   // 标记（last_changelog_version）改由前端在弹窗关闭时经 ack_changelog_popup 回写，
   // 避免「静默到托盘启动时主窗口 JS 已执行、用户却没看到弹窗」白白消耗掉展示机会
@@ -1615,10 +1133,6 @@ function registerIpc() {
       return { ok: false, error: String(e) };
     }
   });
-  ipcMain.handle('clear_task', (e, id) => api.clearTask(id));
-  ipcMain.handle('regroup_task', (e, id, groupCount) => api.regroupTask(id, groupCount));
-  ipcMain.handle('resume_all_tasks', () => api.resumeAllTasks());
-  ipcMain.handle('pause_all_tasks', () => api.pauseAllTasks());
   ipcMain.handle('confirm_quit', () => { quitConfirmed = true; app.quit(); return { ok: true }; });
   // 关闭主窗口行为：主窗口弹窗选择结果（exit=退出软件 / tray=最小化至托盘）；勾选"不再提醒"则持久化下次直接生效
   ipcMain.handle('choose_close_behavior', (e, behavior, skipReminder) => {
@@ -1632,20 +1146,8 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('open_task_window', () => { createTaskWindow(); return { ok: true }; });
-  // 视频处理工具（第 4 个模块）：独立窗口 / 步骤 schema / 建任务 / 参数记忆 / 重新执行
+  // 视频处理工具（第 4 个模块）：独立窗口
   ipcMain.handle('open_tool_window', () => { createToolWindow(); return { ok: true }; });
-  ipcMain.handle('list_tools', () => api.listTools());
-  ipcMain.handle('run_tool', (e, spec) => api.runTool(spec));
-  ipcMain.handle('get_tool_prefs', () => api.getToolPrefs());
-  ipcMain.handle('save_tool_prefs', (e, prefs) => api.saveToolPrefs(prefs));
-  ipcMain.handle('rerun_tool_task', (e, id) => api.rerunToolTask(id));
-  // 画布合成（竖转横）：单帧预览与参数预设（预览与批量执行共用同一滤镜链构造，见 engines/tools/canvas-plan.js）
-  ipcMain.handle('canvas_preview_frame', (e, payload) => api.canvasPreviewFrame(payload));
-  ipcMain.handle('canvas_list_backgrounds', (e, dir) => api.canvasListBackgrounds(dir));
-  ipcMain.handle('canvas_list_sources', (e, root, recursive) => api.canvasListSources(root, recursive));
-  ipcMain.handle('canvas_preset_list', () => api.canvasPresetList());
-  ipcMain.handle('canvas_preset_save', (e, name, params) => api.canvasPresetSave(name, params));
-  ipcMain.handle('canvas_preset_delete', (e, name) => api.canvasPresetDelete(name));
   ipcMain.handle('pick_image', async (e, prev) => {
     const w = winOf(e) || mainWin;
     const r = await dialog.showOpenDialog(w || undefined, {
@@ -1656,32 +1158,12 @@ function registerIpc() {
     });
     return (r.canceled || !r.filePaths || !r.filePaths.length) ? '' : r.filePaths[0];
   });
-  // 遮罩叠加（复用主窗口）：任务提交 / 断点续跑 / 项目与素材只读扫描 / 水印文件选择
-  ipcMain.handle('run_mask', (e, payload) => api.runMask(payload));
-  ipcMain.handle('continue_mask', (e, taskId) => api.continueMask(taskId));
-  ipcMain.handle('list_mask_projects', () => api.listMaskProjects());
-  ipcMain.handle('list_mask_videos', (e, dir) => api.listMaskVideos(dir));
-  ipcMain.handle('list_mask_masks', (e, dir) => api.listMaskMasks(dir));
-  ipcMain.handle('scan_mask_raw_dirs', (e, dir) => api.scanMaskRawDirs(dir));
-  ipcMain.handle('scan_mask_theme_sig', (e, dir) => api.maskThemeSig(dir));
-  ipcMain.handle('list_mask_logs', (e, projectPath) => api.listMaskLogs(projectPath));
-  ipcMain.handle('get_mask_session', (e, name) => api.getMaskSession(name));
-  ipcMain.handle('save_mask_session', (e, name, data) => api.saveMaskSession(name, data));
-  ipcMain.handle('clear_mask_session', (e, name) => api.clearMaskSession(name));
-  ipcMain.handle('get_mask_default_dir', (e, name) => api.getMaskDefaultDir(name));
-  ipcMain.handle('set_mask_default_dir', (e, name, dir) => api.setMaskDefaultDir(name, dir));
-  ipcMain.handle('delete_mask_videos', (e, projectPath, names) => api.deleteMaskVideos(projectPath, names));
-  ipcMain.handle('move_mask_out', (e, projectPath, videoName, newDir) => api.moveMaskOut(projectPath, videoName, newDir));
-  ipcMain.handle('relocate_mask_out', (e, projectPath, videoName, newDir) => api.relocateMaskOut(projectPath, videoName, newDir));
-  ipcMain.handle('delete_mask_log', (e, projectPath, logPath) => api.deleteMaskLog(projectPath, logPath));
-  ipcMain.handle('delete_secondary_products', (e, projectPath, maskOutPaths) => api.deleteSecondaryProducts(projectPath, maskOutPaths));
   ipcMain.handle('choose_mask_file', async (e, prev) => {
     const win = mainWin && !mainWin.isDestroyed() ? mainWin : null;
     const r = await dialog.showOpenDialog(win, { title: '选择水印文件', defaultPath: prev || (api.getRoot() || os.homedir()), properties: ['openFile'], filters: [{ name: '视频水印', extensions: ['mov', 'mp4'] }] });
     if (r.canceled || !r.filePaths || !r.filePaths.length) return { ok: false };
     return { ok: true, path: r.filePaths[0] };
   });
-  ipcMain.handle('clean_duplicate_star', (e, commit) => api.cleanDuplicateStar(!!commit));
   ipcMain.handle('open_external', async (e, url) => { if (typeof url === 'string' && /^https?:\/\//.test(url)) { const err = await shell.openExternal(url); return err ? { ok: false, error: err } : { ok: true }; } return { ok: false, error: '无效链接' }; });
   ipcMain.handle('open_settings_window', () => { openSettingsWindow(); return { ok: true }; });
   // 自绘托盘菜单项点击：动作与原生托盘菜单一致
@@ -1692,11 +1174,6 @@ function registerIpc() {
     else if (action === 'open_tasks') { showMainWindow(); const w = createTaskWindow(); if (w && !w.isDestroyed()) { if (w.webContents.isLoading()) w.once('ready-to-show', () => { try { w.show(); w.focus(); } catch (e) {} }); else { w.show(); w.focus(); } } }
     else if (action === 'open_settings') openSettingsWindow();
     else if (action === 'open_tools') { const w = createToolWindow(); if (w && !w.isDestroyed()) { if (w.webContents.isLoading()) w.once('ready-to-show', () => { try { w.show(); w.focus(); } catch (e) {} }); else { w.show(); w.focus(); } } }
-    else if (action === 'open_browser') {
-      const url = httpUrl();
-      if (url) { shell.openExternal(url); return { ok: true }; }
-      return { ok: false, error: 'HTTP 服务未就绪（请检查端口/令牌配置）' };
-    }
     else if (action === 'check_update') { showMainWindow(); checkForUpdate({ silent: false }); }
     else if (action === 'quit') { isQuitting = true; app.quit(); }
     return { ok: true };
@@ -1729,7 +1206,6 @@ function registerIpc() {
       close_behavior: c.close_behavior === 'exit' ? 'exit' : 'tray',
       http_port: parseInt(c.http_port, 10) || DEFAULT_HTTP_PORT,
       http_token: String(c.http_token || ''),
-      http_url: httpUrl(),
     };
   });
   // 设置页：保存完整配置，写入 settings.db 并同步内存/后端/主窗口皮肤
@@ -1760,10 +1236,10 @@ function registerIpc() {
     mergeAppSettings(cfg, s);   // 应用级设置（含 v2.2.1 新增项）
     saveConfig(cfg);   // 只写实际变更的键：settings.db（唯一读取来源）+ config.json（旧版本兼容快照）
     // 应用开机自启动（openAtLogin + --autostart 静默托盘启动）；开发版不注册，避免污染开发环境
-    // 开机自启（预览版不注册）
+    // 开机自启
     try { if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: cfg.autostart === true, args: ['--autostart'] }); } catch (e) {}
     Object.assign(config, cfg);
-    // 端口/令牌实际变更才重启 HTTP 服务器（重启会断开浏览器既有 SSE 连接）；皮肤等其它设置变更保留连接，settings_saved 广播可即时送达浏览器，无需手动刷新
+    // 运维端口/令牌实际变更才重启本机 HTTP 控制口，确保打包脚本契约即时生效
     const httpPortWanted = parseInt(cfg.http_port, 10) || DEFAULT_HTTP_PORT;
     const httpTokenWanted = String(cfg.http_token || '').trim();
     if (httpServerInfo && httpServerInfo.close && (httpServerInfo.port !== httpPortWanted || httpServerInfo.token !== httpTokenWanted)) {
@@ -1779,14 +1255,43 @@ function registerIpc() {
       try { api.migrateBackups(prevBackupDir, nextBackupDir); } catch (e) {}
     }
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send('settings_saved', cfg);
-    if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('settings_saved', cfg);
     return { ok: true, config_moved: false };   // 数据目录写死，不存在「切换后已搬迁」这回事
   });
-      // 返回带 token 的浏览器访问地址（含真实 token）；HTTP 侧需要自身已带 token 才能调用（本机防护），
-  // Electron 本体侧 ipcMain 无需 token —— 用于设置页/开发测试获取链接
-  ipcMain.handle('get_browser_url', () => {
-    const url = httpUrl();
-    return url ? { ok: true, url } : { ok: false, error: 'HTTP 服务未就绪' };
+  // agent 友好接口：只读运行日志与环境上下文
+  ipcMain.handle('get_runlog', (e, o) => {
+    const opts = (o && typeof o === 'object') ? o : ((Array.isArray(o) && o[0]) || {});
+    if (opts.list) return { ok: true, dir: runLog.getDir(), files: runLog.listDays() };
+    return runLog.readDay(opts.date, opts);
+  });
+  ipcMain.handle('get_app_info', async () => {
+    const c = loadConfig();
+    const t = (() => { try { return api.listTools(); } catch (e) { return { ok: false, error: String(e && e.message || e) }; } })();
+    const enginesDir = resolveEnginesDir();
+    const ready = (p) => { try { return fs.existsSync(p); } catch (e) { return false; } };
+    const env = await api.checkEnvAsync().catch(() => null);
+    return {
+      ok: true,
+      app: 'Video Lab',
+      version: app.getVersion(),
+      form: IS_PORTABLE ? 'portable' : 'installed',
+      autostart: IS_AUTOSTART,
+      storageDir: storageDir(),
+      enginesDir,
+      configPath: configFilePath(),
+      logDir: runLog.getDir(),
+      root: api.getRoot(),
+      skin: c.skin || '',
+      batch: Object.assign({}, DEFAULT_CONFIG.batch, c.batch),
+      http: { port: parseInt(c.http_port, 10) || DEFAULT_HTTP_PORT },
+      env: env,
+      modules: [
+        { id: 'batch', ready: ready(path.join(enginesDir, 'modules', 'batch', 'index.js')) },
+        { id: 'mask', ready: ready(path.join(enginesDir, 'modules', 'mask', 'index.js')) },
+        { id: 'replica', ready: ready(path.join(enginesDir, 'modules', 'replica', 'index.js')) },
+        { id: 'tool', ready: ready(path.join(enginesDir, 'tools', 'module.js')) },
+      ],
+      tools: t && t.ok ? { steps: t.stepCount, engine: t.engine } : { error: (t && t.error) || '不可用' },
+    };
   });
   // 设置页：检查更新（仅在自动更新启用时生效，UPDATE_ENABLED=false 时返回停用）。
   // ⚠ notifyMain 必须为 true（默认）：三条入口的结果统一由主窗口弹（index.html 的 #updateResultMask + app.js 的 showUpdateResult）。
@@ -1798,8 +1303,6 @@ function registerIpc() {
   ipcMain.handle('apply_update_pref', (e, pref) => applyUpdatePref(pref));
   // 主窗口状态栏：当前应用版本号（左下角常驻显示）
   ipcMain.handle('get_app_version', () => APP_VERSION);
-  // 手动取消进行中的后台预检测（后端 token 自增即中断旧探测）
-  ipcMain.handle('cancel_precheck', () => api.cancelPrecheck());
   // 主窗口提示条：两步式第一步（仅下载，需 UPDATE_ENABLED）
   ipcMain.handle('start_update', () => startUpdate());
   // 主窗口提示条：两步式第二步（安装并重启，需 UPDATE_ENABLED，setup 版使用）
@@ -1812,14 +1315,10 @@ function registerIpc() {
     return { ok: true };
   });
   // 设置页：通用「选择目录」对话框（parent 取调用方窗口；引导面板与主窗口通用）
-  let settingsPickingDir = false; // 目录选择中的互斥标记（勿删：pick_directory 依赖它）
   ipcMain.handle('pick_directory', async (e, title, defaultPath) => {
-    settingsPickingDir = true;
-    try {
-      const win = BrowserWindow.fromWebContents(e.sender) || mainWin;
-      const result = await dialog.showOpenDialog(win, { title: title || '选择目录', defaultPath: defaultPath || api.getRoot() || defaultRoot() || os.homedir(), properties: ['openDirectory'] });
-      return result.canceled || !result.filePaths || result.filePaths.length === 0 ? '' : result.filePaths[0];
-    } finally { settingsPickingDir = false; }
+    const win = BrowserWindow.fromWebContents(e.sender) || mainWin;
+    const result = await dialog.showOpenDialog(win, { title: title || '选择目录', defaultPath: defaultPath || api.getRoot() || defaultRoot() || os.homedir(), properties: ['openDirectory'] });
+    return result.canceled || !result.filePaths || result.filePaths.length === 0 ? '' : result.filePaths[0];
   });
   ipcMain.handle('pick_save_file', async (e, title, defaultName) => {
     try {
@@ -1832,10 +1331,6 @@ function registerIpc() {
       return r.canceled || !r.filePath ? '' : r.filePath;
     } catch (e) { return ''; }
   });
-  ipcMain.handle('get_root', () => api.getRoot());
-  // ⚠ 必须走异步版：同步 checkEnv 会在冷启动时用 spawnSync 阻塞主进程事件循环数十秒
-  //（首次加载 200MB+ 未签名 ffmpeg + 安全软件扫描），直接把窗口显示推迟到分钟级
-  ipcMain.handle('check_env', () => api.checkEnvAsync());
   // 首次引导面板：保存工作路径
   ipcMain.handle('save_guide', (e, s) => {
     const root = s && typeof s.root === 'string' ? s.root.trim() : '';
@@ -1965,11 +1460,17 @@ function registerIpc() {
     setTimeout(() => probe(true), 500);
   });
   ipcMain.handle('list_dir', async (e, dir) => api.listDir(dir));   // 工具页目录浏览对话框（preload 已定义，此处必须注册）
-  ipcMain.handle('open_path', async (e, p) => { const target = path.resolve(p); if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; } return { ok: false, error: '路径不存在' }; });
+  ipcMain.handle('open_path', async (e, p) => {
+    let target = path.resolve(p);
+    if (api && typeof api._resolveExistingPath === 'function') target = api._resolveExistingPath(target);
+    if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; }
+    return { ok: false, error: '路径不存在' };
+  });
   ipcMain.handle('open_parent', async (e, p) => { const target = path.dirname(path.resolve(p)); if (fs.existsSync(target)) { const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true }; } return { ok: false, error: '路径不存在' }; });
   // 打开「文件夹」类操作的统一入口，按目标类型分流：目录 → 在资源管理器中打开该目录（进入，而不是打开父级再选中它）；文件 → 打开其所在文件夹并选中该文件（定位）。
   ipcMain.handle('open_folder_select', async (e, p, opts) => {
-    const target = path.resolve(String(p || '').replace(/^"|"$/g, ''));
+    let target = path.resolve(String(p || '').replace(/^"|"$/g, ''));
+    if (api && typeof api._resolveExistingPath === 'function') target = api._resolveExistingPath(target);
     // opts.create：调用方明确知道该目录「按需生成」（如备份目录要等首次备份才落盘）——此时先按需创建，避免点「打开」直接报「路径不存在」
     if (opts && opts.create && target) {
       try { fs.mkdirSync(target, { recursive: true }); } catch (e3) { /* 创建失败仍走下方判定，返回真实错误 */ }
@@ -2029,8 +1530,6 @@ function registerIpc() {
     const result = await dialog.showOpenDialog(winOf(e) || mainWin, { title: '选择文件夹（将递归扫描其中视频）', defaultPath: api.getRoot(), properties: ['openDirectory', 'multiSelections'] });
     return result.canceled || !result.filePaths || result.filePaths.length === 0 ? [] : result.filePaths;
   });
-  ipcMain.handle('resolve_shortcut', (e, p) => api.resolveShortcut(p));
-  ipcMain.handle('mask_add_source', (e, side, p) => api.maskAddSource(side, p));
 
   // ── 自制标题栏（frame:false）窗口控制 ──
   // 查找请求来源窗口；无来源时回退主窗口
@@ -2043,13 +1542,19 @@ function registerIpc() {
   ipcMain.handle('window_toggle_maximize', (e) => { const w = winOf(e); if (w) { if (w.isMaximized()) w.unmaximize(); else w.maximize(); } return { ok: true }; });
   ipcMain.handle('window_close', (e) => { const w = winOf(e); if (w) w.close(); return { ok: true }; });
   // 最大化状态变化推送给渲染层，用于切换最大化/还原图标
+  // 按 webContents.id 去重，避免同一页面重复 listen 造成监听器累积；窗口关闭时清理记录。
+  const maxListenBound = new Set();
   ipcMain.on('window_max_changed_listen', (e) => {
-    const w = winOf({ sender: e.sender });
-    if (w) {
-      const emit = () => { try { if (!w.isDestroyed()) w.webContents.send('window_max_changed', w.isMaximized()); } catch (err) {} };
-      w.on('maximize', emit); w.on('unmaximize', emit);
-      emit();
-    }
+    const wc = e.sender;
+    if (!wc || maxListenBound.has(wc.id)) return;
+    const w = winOf({ sender: wc });
+    if (!w) return;
+    const emit = () => { try { if (!w.isDestroyed()) w.webContents.send('window_max_changed', w.isMaximized()); } catch (err) {} };
+    maxListenBound.add(wc.id);
+    w.on('maximize', emit);
+    w.on('unmaximize', emit);
+    w.once('closed', () => { maxListenBound.delete(wc.id); });
+    emit();
   });
 
   // 主窗口/退出前未保存确认：收到渲染进程响应后继续关闭或退出流程
@@ -2075,7 +1580,6 @@ function askDiscardConfig() {
   if (discardAskOpen || !mainWin || mainWin.isDestroyed()) return false;
   discardAskOpen = true;
   try { mainWin.webContents.send('confirm_discard_config_request'); } catch (e) { discardAskOpen = false; }
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('confirm_discard_config_request', null);
   setTimeout(() => { discardAskOpen = false; }, 30000); // 兜底复位（窗口被销毁等情况）
   return true;
 }
@@ -2100,7 +1604,6 @@ function handleMainWindowClose() {
   if (closeAskOpen) { mainWin.hide(); return; } // 引导弹窗已打开：本次先收回窗口，选择在弹窗中完成
   closeAskOpen = true;
   try { mainWin.webContents.send('close_behavior_request'); } catch (e) { closeAskOpen = false; }
-  if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('close_behavior_request', null);
   setTimeout(() => { closeAskOpen = false; }, 20000); // 兜底复位（窗口被销毁等情况）
 }
 
@@ -2109,6 +1612,11 @@ function createWindow() {
   // 设置页已内嵌为主窗口面板（iframe），其 settings.js 依赖 preload 暴露的 window.txapi；
   // 不开此项则 iframe 内取不到，设置页所有接口都会失效。
   mainWin = new BrowserWindow({ title: 'Video Lab', width: 1360, height: 860, minWidth: 1120, minHeight: 700, frame: false, show: false, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false, nodeIntegrationInSubFrames: true } });
+  updater.setMainWindow(mainWin);
+  updater.setSettingsStore({
+    get: (scope, key) => (readSettingsApp() || {})[key],
+    set: (scope, key, val) => writeSettingsApp({ [key]: val })
+  });
   mainWin.loadFile(path.join(__dirname, 'frontend', 'index.html'));
   // 页面加载完成即放行「窗口加载后」初始化。注册必须紧跟 loadFile：
   // ⚠ 若推迟到第一次 runAfterWindowLoad 调用时才注册，那时页面往往已经加载完，
@@ -2116,7 +1624,11 @@ function createWindow() {
   try {
     mainWin.webContents.once('did-finish-load', () => {
       logTiming('主窗口 did-finish-load');
-      setImmediate(() => flushAfterWindowLoad('did-finish-load'));
+      setImmediate(() => {
+        flushAfterWindowLoad('did-finish-load');
+        updater.checkVersionUpgradeOnStartup(mainWin);
+        updater.startPolling(6 * 3600 * 1000);
+      });
     });
   } catch (e) {}
   // 普通启动：页面就绪后显示；开机自启（--autostart）保持隐藏，仅托盘常驻。扫描（缓存未命中时）全程后台进行，不推迟显示、也不弹独立窗口。
@@ -2177,7 +1689,7 @@ function resolveUninstallPaths(installDirOverride) {
     if (c.length) uninstaller = path.join(coreDir, c[0]);
   } catch (e) {}
   if (!uninstaller) {
-    uninstaller = path.join(installDir, 'Uninstall ' + ('Video Lab') + '.exe');
+    uninstaller = path.join(installDir, 'Uninstall Video Lab.exe');
     if (!fs.existsSync(uninstaller)) {
       try {
         const cand = fs.readdirSync(installDir).filter((n) => /^Uninstall .+\.exe$/i.test(n));
@@ -2385,7 +1897,6 @@ function openGuideWindow() {
       if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
         mainWin.webContents.send('guide_window_opened');
       }
-      if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('guide_window_opened', null);
     } catch (e) { guidePanelOpen = false; guidePanelResolve = null; resolve(); }
   });
 }
@@ -2397,7 +1908,6 @@ function closeGuidePanel() {
     if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
       mainWin.webContents.send('guide_window_closed');
     }
-    if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('guide_window_closed', null);
   } catch (e) {}
   const r = guidePanelResolve; guidePanelResolve = null;
   if (r) { try { r(); } catch (e) {} }
@@ -2418,7 +1928,7 @@ async function ensureConfig() {
     api.setRoot(ok ? br : '');
   }
 
-app.whenReady().then(async () => {
+app.whenReady().then(() => {
   // ── 主进程事件循环心跳（启动期）──
   // 「托盘图标在、点不动、要等很久才出窗口」= 主进程事件循环被同步操作占死的典型表现。
   // 单靠各阶段打点看不出「两次打点之间事件循环是否卡住」，故起一个 500ms 心跳：间隔明显超过 500ms 即记 app.timing「事件循环卡顿」事件（含卡顿时长）。
@@ -2439,7 +1949,7 @@ app.whenReady().then(async () => {
   // 应用身份（AppUserModelID）与 build.appId 统一（com.videolab.manager）：
   // 需配合「开始菜单快捷方式 + 相同 AUMID」一起注册，Windows 才能解析显示名（Video Lab）与图标；
   // 不可移除——缺失时任务管理器会把应用识别为框架名 "Electron"、图标解析失败（乱码）
-  // AppUserModelID（须与 build.appId 一致；预览版用独立 AUMID）
+  // AppUserModelID（须与 build.appId 一致）
   try { app.setAppUserModelId('com.videolab.manager'); } catch (e) {}
   Menu.setApplicationMenu(null);
   // 卸载准备：只装载询问窗口所需的能力后返回
@@ -2459,9 +1969,10 @@ app.whenReady().then(async () => {
   registerUninstallIpc();
   logTiming('whenReady 后 注册 IPC 完成');
   // ── 启动顺序原则：**能在窗口显示后做的，绝不放在窗口显示前** ──
-  // 此处只保留窗口必须先有的最小集（createWindow）；ensureConfig / createTray / HTTP / restoreTasks 一律在首帧之后再跑，避免任一环节慢叠加成「点了图标迟迟不出窗口」。
+  // 此处只保留窗口必须先有的最小集（createWindow）；ensureConfig / createTray / 运维 HTTP / restoreTasks 一律在首帧之后再跑，避免任一环节慢叠加成「点了图标迟迟不出窗口」。
+  // 主窗口直接 loadFile 本地页面，不再等待 HTTP 服务；极薄运维 HTTP 服务在 runAfterWindowLoad 中异步启动。
   createWindow();
-  logTiming('主窗口已创建（loadFile 已发起）');
+  logTiming('主窗口已创建（loadFile 本地文件 已发起）');
   // 卸载入口接管（窗口就绪后延迟执行）
   setTimeout(() => { try { ensureUninstallEntryPointsHere(); } catch (e) {} }, 5000);
   // ── 启动期全量扫描：缓存未命中时后台预热（不弹窗、不推迟窗口显示） ──
@@ -2491,9 +2002,9 @@ app.whenReady().then(async () => {
     logTiming('窗口加载后：createTray 开始');
     try { createTray(); } catch (e) {}
     logTiming('窗口加载后：托盘已创建（' + _ms() + 'ms）');
-    restartHttpServer();              // 内嵌 HTTP 服务器：浏览器访问 http://localhost:<port>
+    if (!httpServerInfo) restartHttpServer();   // 异步启动本机运维控制口，不阻塞窗口
     if (IS_AUTOSTART && mainWin && !mainWin.isDestroyed()) mainWin.hide();
-    logTiming('窗口加载后：托盘 / HTTP 就绪');
+    logTiming('窗口加载后：托盘已就绪 / HTTP 启动已发起');
     // 数据缓存失效清理：**窗口就绪后 15 秒**的空闲期增量执行（限量 600 条 + 细让路 + 批间小睡）。
     // ⚠ 绝不放在启动关键路径：冷态全量核验近万条机械盘路径会把事件循环冻住几十秒
     //   （窗口已画出来、用户却点不动近一分钟）。清理是维护任务，摊到多次启动完成即可。
@@ -2534,12 +2045,12 @@ app.on('before-quit', (e) => {
     e.preventDefault();
     showMainWindow();
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('confirm_quit_request');
-    else { api.shutdownTasks(); quitConfirmed = true; app.quit(); }
-    if (httpServerInfo && httpServerInfo.broadcastAll) httpServerInfo.broadcastAll('confirm_quit_request', null);
+    else { api.shutdownTasks(); closeApiStores(); quitConfirmed = true; app.quit(); }
     return;
   }
   // 收尾：运行中→已中断、排队→暂停，随后持久化任务列表并退出
   api.shutdownTasks();
+  closeApiStores();   // SQLite WAL checkpoint 与关闭
   quitConfirmed = true;
   // 退出留痕要用同步写 —— 此刻进程即将结束，流缓冲里的最后几行等不到 flush
   if (!exitLogged) {
@@ -2548,6 +2059,14 @@ app.on('before-quit', (e) => {
       runLog.logEventSync('SYS', 'app.exit', '退出 · 任务已收尾（运行中→已中断、排队→暂停）', {});
       runLog.close();
     } catch (err) {}
+  }
+  if (updater && updater.hasReadyUpdate()) {
+    writeUpdateLog('主进程终态：任务已收尾并持久化，移交 quitAndInstall 执行静默替换');
+    const handled = updater.installOnQuit(false);
+    if (handled) {
+      setTimeout(() => { process.exit(0); }, 10000);
+      return;
+    }
   }
 });
 app.on('window-all-closed', () => {

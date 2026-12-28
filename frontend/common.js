@@ -1,8 +1,6 @@
 /* eslint-disable */
 /**
  * 跨窗口公共函数（任务状态文案 / 转义 / 格式化）。
- *
- * 为什么挂在 window.VL 下：五个窗口（index / task / tool / settings / guide）都引入了
  */
 (function (root) {
   'use strict';
@@ -10,8 +8,57 @@
   // 运行环境能力表：协议与来源判断的唯一实现处，其余代码一律读这里
   root.VL = root.VL || {};
   root.VL.host = {
+    // isHttp：仅表示页面通过 http 协议加载。
+    // ⚠ 不要用它判断「是否浏览器端」—— 软件端页面也可能是 http。
     isHttp: location.protocol.indexOf('http') === 0,
+    // isElectron：preload 注入 __VL_ELECTRON__=true；未显式标为 false 时按 Electron 宿主兼容
+    isElectron: (typeof window === 'undefined') || window.__VL_ELECTRON__ !== false,
     origin: location.origin
+  };
+
+  /**
+   * ── 附属存储通道（Auxiliary Channel）────────────────────────────────────────
+   * 皮肤首屏防闪缓存（vl_skin）：渲染前同步读取避免先白后换，拿到服务端值后必须回写校正；
+   * 皮肤真相源始终是主进程配置（settings.db / config.json，经 get_skin / set_skin 读写）。
+   */
+  root.VL.auxiliary = {
+    /** 皮肤首屏防闪缓存：读取 */
+    getSkinCache: function () {
+      try { return root.localStorage ? (root.localStorage.getItem('vl_skin') || '') : ''; } catch (e) { return ''; }
+    },
+    /** 皮肤首屏防闪缓存：回写校正 */
+    setSkinCache: function (skinId) {
+      if (!skinId) return;
+      try { if (root.localStorage) root.localStorage.setItem('vl_skin', String(skinId)); } catch (e) {}
+    }
+  };
+
+  /**
+   * 皮肤清单（单一事实源：skins/skins.json，与 skins.json 保持一致的兜底）。
+   * 优先直接读取 preload 注入的 window.__VL_SKINS__；无注入时用内置默认清单同步兜底，
+   * 并异步 fetch('skins/skins.json') 刷新缓存 —— 彻底消除同步 XHR。
+   */
+  var DEFAULT_SKINS = [
+    { id: 'white_blue', label: '浅色', bg: '#F5F5F5', theme: '#4B3FE3' },
+    { id: 'Black_Orange', label: '深色', bg: '#111113', theme: '#FF6600' },
+    { id: 'Maid_Atelier', label: '深海女仆', bg: '#0e1d49', theme: '#c5a468', js: 'skins/Maid_Atelier.js' }
+  ];
+  var _skins = null;
+  var _skinsFetched = false;
+  function refreshSkinsAsync() {
+    if (_skinsFetched || typeof fetch !== 'function') return;
+    _skinsFetched = true;
+    fetch('skins/skins.json').then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
+      var list = data && data.skins;
+      if (Array.isArray(list) && list.length) _skins = list;
+    }).catch(function () {});
+  }
+  root.VL.skins = function () {
+    if (_skins) return _skins;
+    var injected = root.__VL_SKINS__;
+    _skins = (Array.isArray(injected) && injected.length) ? injected : DEFAULT_SKINS;
+    if (!injected) refreshSkinsAsync();
+    return _skins;
   };
 
   /** 任务状态 → 中文文案。全项目唯一一份，避免两个窗口对同一状态显示不同文字。 */
@@ -30,6 +77,8 @@
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ESC[c]; });
   }
+  root.VL.esc = esc;
+  root.VL.escapeHtml = esc;   // 历史命名，等价
 
   /** 秒 → 12.3s / 1m05s / 1h02m03s（够到分钟才进位，保持"一眼看出大概多久"）。 */
   function fmtDur(sec) {
@@ -69,8 +118,7 @@
   }
 
   // ── 画幅尺寸：比例判定 / 标准档位 / 锁链状态机 ──
-  //
-  // 为什么抽成底座：画布输出尺寸 与 后处理转分辨率 在界面上是同一套控件
+  // 画布输出尺寸与后处理转分辨率共用控件底座
   var RATIO_PRESETS = {
     '16:9': [1920, 1080],   // 横屏
     '9:16': [1080, 1920],   // 竖屏
@@ -333,9 +381,19 @@
       if (!_dialogRender) { _uiWarn('dialog', o.message || o.title); return null; }
       try { return _dialogRender(opts); } catch (e) { return null; }
     },
-    /** @param {string} message @param {true|'info'|'ok'|'error'} [type] */
+    /**
+     * UI 提示条门面。
+     * 类型语义规范：
+     *   - 'ok'   : 操作真的成功了（保存成功、已删除、已复制、任务已创建…）
+     *   - 'error': 操作失败/异常（请求失败、解析失败、写入失败、catch 兜底）
+     *   - 'warn' : 需要用户注意、但没失败（前置条件不满足要拦一下、高风险操作提示、功能不可用/被禁用、参数不合规被挡）
+     *   - 'info' : 纯告知、中性状态（正在扫描、已切换、共 N 个、无变化…）
+     *   - 兜底规则：拿不准时用 'info'，不要默认 'error'。禁止传布尔值 true。
+     * @param {string} message
+     * @param {'ok'|'error'|'warn'|'info'} [type]
+     */
     toast: function (message, type) {
-      _uiLog('ui.toast', message, (type === true || type === 'error') ? 'error' : 'info');
+      _uiLog('ui.toast', message, (type === true || type === 'error') ? 'error' : (type === 'warn' ? 'warn' : 'info'));
       if (!_toastRender) { _uiWarn('toast', message); return null; }
       try { return _toastRender(message, type); } catch (e) { return null; }
     },
@@ -354,12 +412,138 @@
     _registered: function () {
       return { toast: !!_toastRender, status: !!_statusRender, statusDone: !!_statusDoneRender };
     },
+
+    /* 基础组件工厂：产出 .vl-btn / .vl-input / .vl-check / .vl-tag 的 DOM。
+       opts.variant / opts.size 映射到修饰类；状态用属性表达。 */
+    btn: function (opts) {
+      var o = opts || {};
+      var el = document.createElement(o.href ? 'a' : 'button');
+      var cls = ['vl-btn'];
+      if (o.variant) cls.push('vl-btn--' + o.variant);
+      if (o.size) cls.push('vl-btn--' + o.size);
+      if (o.cls) cls.push(o.cls);
+      el.className = cls.join(' ');
+      if (o.href) { el.href = o.href; el.setAttribute('role', 'button'); }
+      else { el.type = o.type || 'button'; }
+      if (o.text != null) el.textContent = String(o.text);
+      if (o.html != null) el.innerHTML = o.html;
+      if (o.title) el.title = o.title;
+      if (o.disabled) { el.disabled = true; el.setAttribute('aria-disabled', 'true'); }
+      if (o.pressed) el.setAttribute('aria-pressed', 'true');
+      if (o.loading) el.setAttribute('data-loading', '1');
+      if (o.onClick) el.addEventListener('click', o.onClick);
+      return el;
+    },
+    input: function (opts) {
+      var o = opts || {};
+      var el = document.createElement(o.multiline ? 'textarea' : 'input');
+      var cls = ['vl-input'];
+      if (o.size) cls.push('vl-input--' + o.size);
+      if (o.cls) cls.push(o.cls);
+      el.className = cls.join(' ');
+      if (!o.multiline) el.type = o.type || 'text';
+      if (o.value != null) el.value = String(o.value);
+      if (o.placeholder) el.placeholder = o.placeholder;
+      if (o.name) el.name = o.name;
+      if (o.readonly) el.readOnly = true;
+      if (o.disabled) el.disabled = true;
+      if (o.invalid) el.setAttribute('aria-invalid', 'true');
+      if (o.title) el.title = o.title;
+      if (o.onInput) el.addEventListener('input', o.onInput);
+      if (o.onChange) el.addEventListener('change', o.onChange);
+      return el;
+    },
+    check: function (opts) {
+      var o = opts || {};
+      var label = document.createElement('label');
+      var cls = ['vl-check'];
+      if (o.cls) cls.push(o.cls);
+      label.className = cls.join(' ');
+      var box = document.createElement('input');
+      box.type = o.radio ? 'radio' : 'checkbox';
+      if (o.name) box.name = o.name;
+      if (o.value != null) box.value = String(o.value);
+      if (o.checked) box.checked = true;
+      if (o.disabled) box.disabled = true;
+      label.appendChild(box);
+      var text = document.createElement('span');
+      text.className = 'vl-check__text';
+      text.textContent = o.text != null ? String(o.text) : '';
+      if (o.hint) {
+        var hint = document.createElement('span');
+        hint.className = 'vl-check__hint';
+        hint.textContent = String(o.hint);
+        text.appendChild(hint);
+      }
+      label.appendChild(text);
+      if (o.onChange) box.addEventListener('change', o.onChange);
+      label._input = box;   // 方便调用方直接取到 input
+      return label;
+    },
+    tag: function (opts) {
+      var o = opts || {};
+      var el = document.createElement('span');
+      var cls = ['vl-tag'];
+      if (o.variant) cls.push('vl-tag--' + o.variant);
+      if (o.size) cls.push('vl-tag--' + o.size);
+      if (o.cls) cls.push(o.cls);
+      el.className = cls.join(' ');
+      el.textContent = o.text != null ? String(o.text) : '';
+      if (o.title) el.title = o.title;
+      return el;
+    },
   };
 
   root.VL = root.VL || {};
   root.VL.ui = VLUI;
   root.VL.STATUS_TEXT = STATUS_TEXT;
-  root.VL.esc = esc;
+  // 任务进度统一计算（主窗口右侧任务监控 / 独立任务窗口共用，避免字段口径漂移）
+  // progress 快照：{ current, total, clip, clipTarget, batchBase, batchTotal, groupCount }
+  // 返回 { hasProgress, ratio(0..1), pct(整数), pctText, label, sub, unit }
+  function taskProgress(t) {
+    var p = (t && t.progress) || {};
+    var st = String((t && t.status) || '');
+    var isTool = !!(t && t.type === 'tool');
+    var unit = isTool ? '文件' : '成片';
+    var unitEst = isTool ? '预计文件' : '预计成片';
+    var total = Number(p.total) || 0;
+    var groupCount = parseInt(p.groupCount || '0', 10) || 0;
+    var groupText = groupCount > 0 ? ' · 分' + groupCount + '组' : '';
+    var clipTarget = Number(p.clipTarget) || 0;
+    var clip = Math.max(0, Number(p.clip) || 0);
+    var cur = Number(p.current) || 0;
+    if (clipTarget > 0) {
+      var r1 = Math.max(0, Math.min(clip / clipTarget, 1));
+      if (st === 'done') r1 = 1;
+      return {
+        hasProgress: true, ratio: r1, pct: Math.round(r1 * 100), pctText: Math.round(r1 * 100) + '%',
+        label: (cur > 0 ? unit + ' ' + cur + '/' + total : unitEst + ' ' + total) + groupText,
+        sub: null, unit: unit
+      };
+    }
+    if (total > 0) {
+      var curN = Math.max(0, Math.min(cur, total));
+      var batchTotal = parseInt(p.batchTotal || '0', 10) || 0;
+      var batchBase = parseInt(p.batchBase || '0', 10) || 0;
+      if (batchTotal > 0) {
+        var batchCur = Math.max(0, Math.min(batchTotal, batchBase + curN));
+        var r2 = batchCur / batchTotal;
+        return {
+          hasProgress: true, ratio: r2, pct: Math.round(r2 * 100), pctText: Math.round(r2 * 100) + '%',
+          label: '本批 ' + batchCur + '/' + batchTotal + ' · 本次 ' + curN + '/' + total,
+          sub: '已有 ' + batchBase + ' 片 · 本次补 ' + total + ' 片', unit: unit
+        };
+      }
+      var r3 = curN / total;
+      return {
+        hasProgress: true, ratio: r3, pct: Math.round(r3 * 100), pctText: Math.round(r3 * 100) + '%',
+        label: (curN > 0 ? unit + ' ' + curN + '/' + total : unitEst + ' ' + total) + groupText,
+        sub: null, unit: unit
+      };
+    }
+    return { hasProgress: false, ratio: 0, pct: 0, pctText: '', label: null, sub: null, unit: unit };
+  }
+  root.VL.taskProgress = taskProgress;
   root.VL.fmtDur = fmtDur;
   root.VL.fmtSize = fmtSize;
   root.VL.vlLogAction = vlLogAction;
@@ -374,4 +558,71 @@
   root.VL.pairByWidth = pairByWidth;
   root.VL.pairByHeight = pairByHeight;
   root.VL.createSizeLink = createSizeLink;
+
+  // 取元素：跨页统一从这里取，不在各页重复定义（页面脚本均在 common.js 之后加载）
+  function $(id) { return document.getElementById(id); }
+  root.VL.$ = $;
+
+  // 原生能力入口：各页统一从这里取，不各自判断 window.txapi
+  function getApi() { return root.txapi || null; }
+  function call(method) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    var api = getApi();
+    if (!api || typeof api[method] !== 'function') return Promise.reject(new Error('功能暂不可用'));
+    return Promise.resolve().then(function () { return api[method].apply(api, args); });
+  }
+  root.VL.api = { getApi: getApi, call: call };
+
+  // 提示条渲染：各页共用同一实现。差异通过 opts 传入：
+  //   opts.duration      显示时长（默认 3200ms）
+  //   opts.removeDelay   淡出后移除延迟（默认 300ms）
+  function toastRender(message, type, opts) {
+    var o = opts || {};
+    var host = document.getElementById('toastHost');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'toastHost';
+      host.className = 'toast-host';
+      document.body.appendChild(host);
+    }
+    var el = document.createElement('div');
+    var t = type === true ? 'error' : (String(type || 'info'));
+    var ic = t === 'ok' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+      : t === 'error' ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" x2="12" y1="9" y2="13"/><line x1="12" x2="12.01" y1="17" y2="17"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>';
+    el.className = 'toast toast--' + t;
+    el.innerHTML = '<span class="toast__icon">' + ic + '</span><span class="toast__text"></span>';
+    el.querySelector('.toast__text').textContent = String(message || '');
+    host.appendChild(el);
+    requestAnimationFrame(function () { el.classList.add('toast--show'); });
+    setTimeout(function () {
+      el.classList.remove('toast--show');
+      setTimeout(function () { try { el.remove(); } catch (e) { } }, o.removeDelay == null ? 300 : o.removeDelay);
+    }, o.duration == null ? 3200 : o.duration);
+  }
+  root.VL.ui.toastRender = toastRender;
 })(typeof window !== 'undefined' ? window : globalThis);
+
+
+  /* 按下态托管：:active 在鼠标拖出元素后会被浏览器取消，导致「按住拖动」时按钮闪一下。
+     这里用 pointerdown 标记 + 全局 pointerup 清除，保证按住期间（无论指针在哪）样式一致。
+     ⚠ 全局监听 pointerup / pointercancel，即使指针已离开按钮也能捕获到松手。 */
+  (function bindPressedState() {
+    if (typeof document === "undefined") return;
+    function clearAll() {
+      var list = document.querySelectorAll(".vl-btn[data-pressed]");
+      for (var i = 0; i < list.length; i++) { list[i].removeAttribute("data-pressed"); }
+    }
+    document.addEventListener("pointerdown", function (e) {
+      var el = e.target && e.target.closest ? e.target.closest(".vl-btn") : null;
+      if (!el) return;
+      if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return;
+      if (el.getAttribute("data-disabled") === "1") return;
+      // 按下态用独立属性表达：不占用业务 data-state
+      el.setAttribute("data-pressed", "1");
+    }, true);
+    document.addEventListener("pointerup", clearAll, true);
+    document.addEventListener("pointercancel", clearAll, true);
+    /* 兜底：窗口失焦（如 Alt+Tab）时也清除，避免卡在按下态 */
+    window.addEventListener("blur", clearAll);
+  })();

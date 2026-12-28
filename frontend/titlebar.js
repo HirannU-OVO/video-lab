@@ -1,9 +1,9 @@
 // -*- coding: utf-8 -*-
 // 自制窗口标题栏：标题居中 + 最小化/最大化/关闭控制
-// 依赖 preload 暴露的 txapi.window_* 系列；无 txapi（纯浏览器预览）时按钮静默无操作。
+// 依赖 preload 暴露的 txapi.window_* 系列。
 (function () {
   'use strict';
-  function $(id) { return document.getElementById(id); }
+  var $ = VL.$;   // 取元素：实现见 common.js
   function applyCaps() {
     var bar = $('winTitlebar');
     if (!bar || !window.txapi || !txapi.window_caps) return;
@@ -12,7 +12,7 @@
       var min = bar.querySelector('[data-wctl="min"]');
       var max = bar.querySelector('[data-wctl="max"]');
       var close = bar.querySelector('[data-wctl="close"]');
-      // iframe 内嵌模态（如浏览器内打开设置）：仅保留关闭按钮（与本体一致），去掉最小化/最大化
+      // iframe 内嵌模态（如主窗口内打开设置）：仅保留关闭按钮（与本体一致），去掉最小化/最大化
       if (window.self !== window.top) {
         if (min) min.style.display = 'none';
         if (max) max.style.display = 'none';
@@ -23,8 +23,15 @@
         if (close) close.style.display = caps.closable ? '' : 'none';
       }
       var title = bar.querySelector('.win-titlebar__title');
-      if (title) title.textContent = String(document.title || '').replace(/^Video Lab\s*-\s*/, '') || 'Video Lab';
+      if (title) title.textContent = pageTitleText();
     }).catch(function () {});
+  }
+  // 标题栏显示文本：剥离产品名前缀，只留页面名；主窗口回落为 "Video Lab"
+  function pageTitleText() {
+    var t = String(document.title || '');
+    t = t.replace(/^Video Lab\s*-\s*/, '');
+    if (!t || /^Video Lab$/.test(t)) return 'Video Lab';
+    return t;
   }
   function syncMaxIcon() {
     var bar = $('winTitlebar');
@@ -41,12 +48,6 @@
   function init() {
     var bar = $('winTitlebar');
     if (!bar) return;
-    // 浏览器侧隐藏窗口控制按钮：独立标签页（不在 iframe 内）时浏览器自带标签栏，隐藏按钮；
-    // iframe 内嵌模态（设置页在浏览器模态中）则保留关闭按钮，与本体一致的关闭交互
-    if (VL.host.isHttp && window.self === window.top) {
-      var ctrls = bar.querySelector('.win-titlebar__controls');
-      if (ctrls) ctrls.style.display = 'none';
-    }
     bar.addEventListener('click', function (e) {
       var btn = e.target.closest('[data-wctl]');
       if (!btn || !window.txapi) return;

@@ -6,8 +6,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { runFfmpeg, nvencArgs, aacTail } = require('../../base/ffmpeg');
 const { probe, probeDetail } = require('../../base/probe');
-const { acquireLock } = require('../../base/lock');
-const { exists, getMaskDirName, renameWithRetry, tempNameFor } = require('../../base/paths');
+const { acquireLock, resolveLockPath } = require('../../base/lock');
+const { exists, getMaskDirName, renameWithRetry, tempNameFor, resolveExistingPath } = require('../../base/paths');
 
 const RAW_EXTS = ['*.mp4', '*.mov', '*.avi', '*.mkv', '*.m4v', '*.webm', '*.flv'];
 const MASK_EXTS = ['*.mov', '*.mp4'];
@@ -131,6 +131,8 @@ function makeFfArgs(args, logger) {
 async function run(ctx, env = process.env) {
   const { logger } = ctx;
   const cfg = readEnv(env);
+  cfg.rawDirs = (cfg.rawDirs || []).map((d) => resolveExistingPath(d, logger));
+  cfg.maskDirs = (cfg.maskDirs || []).map((d) => resolveExistingPath(d, logger));
   const fail = (msg, step) => { logger.diag('fail', { step: String(step || ''), msg: String(msg || '').slice(0, 300) }); logger.error(step, msg); return 1; };
 
   // ── 参数校验（与 PS1 顺序、文案一致） ──
@@ -226,14 +228,14 @@ async function run(ctx, env = process.env) {
 
   // ── 主流程（锁 + 批量合成） ──
   // ⚠ 锁**不能**落在 outputDir（被处理的输出目录）：那会让目录变「非空」，破坏「空目录 → 直接输出」规则，
-  //   也会在用户目录里留残留文件；与 batch 同口径放在缓存库同级（跨进程稳定），库未注入时退回系统临时目录。
-  const lockDir = path.dirname(String(process.env.VL_CACHE_DB || '').trim() || cfg.outputDir);
-  try { fs.mkdirSync(lockDir, { recursive: true }); } catch (e) {}
-  const lockPath = path.join(lockDir, '.video-lab-mask.lock');
+  //   也会在用户目录里留残留文件；锁目录由 resolveLockPath 统一解析：VL_LOCK_DIR > VL_CACHE_DB 同级 .locks > 输出目录 .locks。
+  const lockPath = resolveLockPath('.video-lab-mask.lock', cfg.outputDir);
   logger.lockWaiting();
   const lock = await acquireLock(lockPath);
   logger.lockAcquired('开始遮罩叠加任务');
   let hasError = false;
+  let softPaused = false;
+  let doneCount = 0;
   try {
     const total = jobs.length;
     const themeLogs = new Map();
@@ -384,7 +386,9 @@ async function run(ctx, env = process.env) {
         try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (e) {}
       }
       if (code === 0 && exists(j.outFile)) {
+        doneCount++;
         logger.info(`   ✅ 成片完成：${j.outFile}`);
+        logger.event('clip_done', { path: String(j.outFile) });
         if (cfg.logDir) {
           const cfgName = cfg.mode === 2 ? '水印叠加' : j.theme;
           const d = taskDate(cfg.submitTs);
@@ -406,6 +410,12 @@ async function run(ctx, env = process.env) {
         logger.fail(j.outName, `编码失败（退出码 ${code}）`);
         hasError = true;
       }
+      if (ctx && ctx.control && ctx.control.isSoftPauseRequested()) {
+        logger.info('⏸ 收到软暂停指令，已完成当前成片并安全暂停');
+        logger.softPaused({ module: 'mask', completed: doneCount });
+        softPaused = true;
+        break;
+      }
     }
   } finally {
     if (cfg.mode === 1 && combineDir) {
@@ -415,6 +425,7 @@ async function run(ctx, env = process.env) {
     logger.lockReleased();
   }
 
+  if (softPaused) { logger.info(''); logger.info('任务已安全暂停，可继续制作补齐剩余成片'); return 0; }
   if (hasError) { logger.info(''); logger.info('任务完成（有错误）'); return 1; }
   logger.info(''); logger.info('任务完成');
   return 0;

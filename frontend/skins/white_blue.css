@@ -1,6 +1,70 @@
-/* 浅色 —— 默认皮肤（基于 styles.css 的基础变量，无需覆盖） */
-html[data-skin="white_blue"] {}html[data-skin="white_blue"] {
-  /* toast 固定实色（白底浅灰卡片 + 浅灰边框） */
-  --toast-bg: #ffffff;
-  --toast-border: #d8d8dc;
+@layer reset, tokens, base, layout, components, pages, skins, utilities;
+
+@layer skins {
+/* 浅色 —— 现代清透白蓝工作台（保留经典靛蓝 #4B3FE3 基因，升级表面层级、光感与细节） */
+html[data-skin="white_blue"] {
+  /* 背景与表面层次：柔和雾白冷灰，拉开侧栏/主区/浮层景深 */
+  --vl-alias-bg-base-default: #FFFFFF;
+  --vl-alias-bg-base-secondary: #F6F8FC;
+  --vl-alias-bg-base-tertiary: #ECEFF7;
+  --vl-alias-bg-input-default: #FFFFFF;
+  --vl-alias-bg-overlay-l1: rgba(30, 41, 59, 0.045);
+  --vl-alias-bg-overlay-l2: rgba(30, 41, 59, 0.085);
+  --vl-alias-bg-overlay-l3: rgba(30, 41, 59, 0.13);
+  --vl-alias-bg-overlay-l4: rgba(30, 41, 59, 0.18);
+  --vl-alias-bg-menu: #FFFFFF;
+  --vl-alias-bg-tooltip: #FFFFFF;
+
+  /* 细边框层次：低对比冷灰，去掉生硬黑线感 */
+  --vl-alias-border-neutral-l1: rgba(30, 41, 59, 0.09);
+  --vl-alias-border-neutral-l2: rgba(30, 41, 59, 0.15);
+  --vl-alias-border-neutral-l3: rgba(30, 41, 59, 0.26);
+
+  /* 文字层次：柔和墨蓝灰，长看更护眼 */
+  --vl-alias-text-default: #111827;
+  --vl-alias-text-secondary: #475569;
+  --vl-alias-text-tertiary: #64748B;
+  --vl-alias-text-disabled: #94A3B8;
+
+  /* 面板材质与微影 */
+  --vl-panel-bg: #F6F8FC;
+  --vl-panel-bg-strong: rgba(255, 255, 255, 0.94);
+  --vl-panel-border: rgba(30, 41, 59, 0.09);
+  --vl-panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --vl-alias-focus-ring: rgba(75, 63, 227, 0.20);
+
+  /* toast 固定实色（干净白卡 + 柔和细边） */
+  --vl-skin-toast-bg: #FFFFFF;
+  --vl-skin-toast-border: rgba(30, 41, 59, 0.14);
+  --vl-skin-wb-surface-top: linear-gradient(180deg, #FFFFFF 0%, #F9FAFE 100%);
+  --vl-skin-wb-sidebar-bg: linear-gradient(180deg, #F7F9FD 0%, #F2F5FB 100%);
+  --vl-skin-wb-panel-glow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* 顶部标题栏与底栏：细腻渐变与极轻景深 */
+html[data-skin="white_blue"] [data-region="win-titlebar"] {
+  background: var(--vl-skin-wb-surface-top);
+  box-shadow: var(--vl-skin-wb-panel-glow), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+html[data-skin="white_blue"] [data-region="sidebar"] {
+  background: var(--vl-skin-wb-sidebar-bg);
+}
+html[data-skin="white_blue"] [data-region="right-panel"] {
+  background: var(--vl-skin-wb-sidebar-bg);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.8);
+}
+html[data-skin="white_blue"] [data-region="config-bar"] {
+  background: var(--vl-skin-wb-surface-top);
+  box-shadow: var(--vl-skin-wb-panel-glow), 0 -1px 4px rgba(15, 23, 42, 0.03);
+}
+html[data-skin="white_blue"] [data-region="status-bar"] {
+  background: #F1F4FA;
+  border-top-color: rgba(30, 41, 59, 0.10);
+}
+html[data-skin="white_blue"] [data-region="sidebar-menu"] {
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+html[data-skin="white_blue"] [data-region="update-banner"] {
+  box-shadow: 0 12px 32px rgba(75, 63, 227, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+}
 }

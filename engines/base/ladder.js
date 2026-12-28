@@ -67,6 +67,14 @@ function createRunner({ maxDuration, speedThreshold, maxRetry, logger } = {}) {
     /** 该档是否已到最后一档 */
     isLastStep(round) { return stepOfRound(round, per) >= THR_STEPS.length - 1; },
 
+    /** 组合总时长所需的首个加速档位起始轮次；超过全部档位时返回末档起始轮次（由 finalize 判超限） */
+    roundFor(totalDuration) {
+      for (let step = 0; step < THR_STEPS.length; step++) {
+        if (totalDuration <= allowedDuration(maxDuration, speedThreshold, step)) return step * per;
+      }
+      return (THR_STEPS.length - 1) * per;
+    },
+
     /** 是否处在换档点 */
     isShift(round) { return isShiftRound(round, per); },
 
